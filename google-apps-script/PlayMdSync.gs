@@ -33,7 +33,6 @@ const PLAYMD = {
     { code: "05", name: "영업1팀", sheets: ["영업1팀목표DB"] },
     { code: "01", name: "영업2팀", sheets: ["영업2팀목표DB"] },
     { code: "02", name: "영업3팀", sheets: ["영업3팀목표DB"] },
-    { code: "15", name: "영업4팀", sheets: ["영업4팀목표DB"] },
     { code: "03", name: "해외영업팀", sheets: ["해외영업팀목표DB"] },
     { code: "06", name: "직영점", sheets: ["직영점매출목표DB", "직영점DB", "직영점 DB"] },
   ],
@@ -50,6 +49,9 @@ const PLAYMD = {
   // 조회기간: 매 실행마다 최근 2년 (실행일 기준 2년 전 다음 날 ~ 실행일, 한국시간)
   // PlayMD에서 엑셀로 내려받은 모양(A~AQ, 43열) 그대로 "제품회전율" 시트에 붙여넣음
   //   test 모드: "PlayMD_복종별소진율_테스트" 시트 / live 모드: "제품회전율" 시트
+  // 대시보드 재고트리거 기준의 "조회기간 일수" 칸 (live 모드에서 복종별소진율 조회 일수로 갱신)
+  periodDaysCell: { sheet: "통합대시보드", labelCell: "O7", label: "조회기간 일수", valueCell: "P7" },
+
   sellThrough: {
     liveSheet: "제품회전율",
     testSheet: "PlayMD_복종별소진율_테스트",
@@ -129,8 +131,8 @@ function playMdSyncNow() {
     }
 
     try {
-      const count = syncSellThrough_(session, spreadsheet, startedAt);
-      results.push({ team: "복종별소진율", ok: true, rows: count });
+      const sell = syncSellThrough_(session, spreadsheet, startedAt);
+      results.push({ team: "복종별소진율", ok: true, rows: sell.rows, periodDays: sell.periodDays });
     } catch (error) {
       results.push({ team: "복종별소진율", ok: false, error: error.message });
     }
@@ -342,8 +344,33 @@ function syncSellThrough_(session, spreadsheet, startedAt) {
     if (typeof col === "string" && text.has(col)) sheet.getRange(3, i + 1, body.length, 1).setNumberFormat("@");
   });
   sheet.getRange(3, 1, body.length, width).setValues(body);
-  if (live) clearInventoryCache_();
-  return products.length;
+  const periodDays = daysInclusive_(fromDate, toDate);
+  if (live) {
+    writePeriodDays_(spreadsheet, periodDays);
+    clearInventoryCache_();
+  }
+  return { rows: products.length, periodDays };
+}
+
+/**
+ * 대시보드의 연간 회전율(기간판매 ÷ 총재고 × 365 ÷ 조회기간 일수)이 맞도록
+ * "통합대시보드" P7(조회기간 일수)에 실제 조회 일수를 기록. O7 라벨이 다르면 건드리지 않음.
+ */
+function writePeriodDays_(spreadsheet, days) {
+  const cfg = PLAYMD.periodDaysCell;
+  const sheet = spreadsheet.getSheetByName(cfg.sheet);
+  if (!sheet) throw new Error(`${cfg.sheet} 시트를 찾을 수 없어 조회기간 일수를 기록하지 못했습니다.`);
+  const label = String(sheet.getRange(cfg.labelCell).getDisplayValue()).replace(/\s+/g, "");
+  if (label !== cfg.label.replace(/\s+/g, "")) {
+    throw new Error(`${cfg.sheet}!${cfg.labelCell} 라벨이 "${cfg.label}"가 아니라 조회기간 일수를 기록하지 않았습니다.`);
+  }
+  sheet.getRange(cfg.valueCell).setValue(days);
+}
+
+/** "yyyyMMdd" 두 날짜 사이 일수(양 끝 포함) */
+function daysInclusive_(from, to) {
+  const toUtc = (s) => Date.UTC(Number(s.slice(0, 4)), Number(s.slice(4, 6)) - 1, Number(s.slice(6, 8)));
+  return Math.round((toUtc(to) - toUtc(from)) / 86400000) + 1;
 }
 
 /**
@@ -421,7 +448,7 @@ function compareText_(a, b) {
 
 function clearInventoryCache_() {
   try {
-    CacheService.getScriptCache().remove("inventorySummary:v2");
+    CacheService.getScriptCache().remove("inventorySummary:v4"); // Code.gs inventorySummary_ 캐시 키와 같아야 함
   } catch (e) {
     // 캐시는 60초 후 자동 만료
   }
@@ -464,13 +491,12 @@ function toPlayMdMatrix_(rows) {
 }
 
 function writeTeamSheet_(spreadsheet, team, matrix, results) {
-  let sheet = findPlayMdSheet_(spreadsheet, team.sheets);
+  const sheet = findPlayMdSheet_(spreadsheet, team.sheets);
   const result = results.find((r) => r.team === team.name);
   if (!sheet) {
-    // 시트가 없으면(예: 영업4팀목표DB) 대시보드가 읽는 이름으로 새로 만들고 머리글을 넣음
-    sheet = spreadsheet.insertSheet(team.sheets[0]);
-    sheet.getRange(1, 1, 1, 17).setValues([PLAYMD.header]);
-    result.created = true;
+    result.ok = false;
+    result.error = `${team.sheets[0]} 시트를 찾을 수 없습니다.`;
+    return;
   }
   // 1행(머리글)은 그대로 두고 2행부터 데이터 기록
   sheet.getRange(2, 1, matrix.length, 17).setValues(matrix);
@@ -505,7 +531,7 @@ function writePlayMdLog_(startedAt, mode, year, results) {
       results
         .map((r) => {
           if (!r.ok) return `${r.team} 실패: ${r.error}`;
-          const extra = [r.rows ? `${r.rows}행` : "", r.created ? "시트 새로 만듦" : ""].filter(Boolean).join(", ");
+          const extra = [r.rows ? `${r.rows}행` : "", r.periodDays ? `조회기간 ${r.periodDays}일` : ""].filter(Boolean).join(", ");
           return `${r.team} OK${extra ? ` (${extra})` : ""}`;
         })
         .join(" / "),
@@ -517,7 +543,7 @@ function writePlayMdLog_(startedAt, mode, year, results) {
 
 function clearSalesSummaryCache_() {
   try {
-    CacheService.getScriptCache().remove("salesSummary:v2");
+    CacheService.getScriptCache().remove("salesSummary:v4"); // Code.gs salesSummary_ 캐시 키와 같아야 함
   } catch (e) {
     // 캐시는 60초 후 자동 만료
   }
