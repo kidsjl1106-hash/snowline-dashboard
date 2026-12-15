@@ -14,6 +14,9 @@ const CONFIG = {
     "영업3팀목표DB",
     "영업4팀목표DB",
     "해외영업팀목표DB",
+    "직영점매출목표DB",
+    "직영점DB",
+    "직영점 DB",
   ],
 };
 
@@ -33,6 +36,20 @@ const USER_COLUMNS = [
   "approvedBy",
   "lastLoginAt",
 ];
+const SALES_SHEETS = [
+  { match: "영업1팀", name: "영업1팀", sheets: ["영업1팀목표DB"] },
+  { match: "영업2팀", name: "영업2팀", sheets: ["영업2팀목표DB"] },
+  { match: "영업3팀", name: "영업3팀", sheets: ["영업3팀목표DB"] },
+  { match: "영업4팀", name: "영업4팀", sheets: ["영업4팀목표DB"] },
+  { match: "해외영업팀", name: "해외영업팀", sheets: ["해외영업팀목표DB"] },
+  { match: "직영점", name: "직영점", sheets: ["직영점매출목표DB", "직영점DB", "직영점 DB"], fallbackKeyword: "직영" },
+];
+const INVENTORY_COLUMNS = {
+  salesQuantity: 31,
+  periodStock: 43,
+  periodCostAmount: 46,
+};
+const SALES_MONTH_COLUMNS = [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14];
 
 function initializeAuth() {
   const props = PropertiesService.getScriptProperties();
@@ -52,24 +69,37 @@ function doPost(e) {
   try {
     ensureSheets_();
     const payload = JSON.parse(e.postData && e.postData.contents ? e.postData.contents : "{}");
-    const action = payload.action;
-
-    if (action === "signup") return json_(signup_(payload));
-    if (action === "login") return json_(login_(payload));
-    if (action === "me") return json_(me_(payload));
-    if (action === "dashboard") return json_(dashboard_(payload));
-    if (action === "sheet") return json_(sheet_(payload));
-    if (action === "addCs") return json_(addCs_(payload));
-    if (action === "listPending") return json_(listPending_(payload));
-    if (action === "listUsers") return json_(listUsers_(payload));
-    if (action === "setUserStatus") return json_(setUserStatus_(payload));
-    if (action === "approveUser") return json_(reviewUser_(payload, "approved"));
-    if (action === "rejectUser") return json_(reviewUser_(payload, "rejected"));
-
-    throw new Error("지원하지 않는 요청입니다.");
+    return json_(handleAction_(payload));
   } catch (error) {
     return json_({ ok: false, error: error.message || "요청 처리 중 오류가 발생했습니다." });
   }
+}
+
+function doGet(e) {
+  return json_({ ok: false, error: "GET authentication is not allowed. Use POST requests only." });
+}
+
+function handleAction_(payload) {
+  const action = payload.action;
+
+  if (action === "signup") return signup_(payload);
+  if (action === "login") return login_(payload);
+  if (action === "me") return me_(payload);
+  if (action === "dashboard") return dashboard_(payload);
+  if (action === "sheet") return sheet_(payload);
+  if (action === "salesSummary") return salesSummary_(payload);
+  if (action === "inventorySummary") return inventorySummary_(payload);
+  if (action === "csRecords") return csRecords_(payload);
+  if (action === "addCs") return addCs_(payload);
+  if (action === "updateCs") return updateCs_(payload);
+  if (action === "deleteCs") return deleteCs_(payload);
+  if (action === "listPending") return listPending_(payload);
+  if (action === "listUsers") return listUsers_(payload);
+  if (action === "setUserStatus") return setUserStatus_(payload);
+  if (action === "approveUser") return reviewUser_(payload, "approved");
+  if (action === "rejectUser") return reviewUser_(payload, "rejected");
+
+  throw new Error("지원하지 않는 요청입니다.");
 }
 
 function signup_(payload) {
@@ -88,7 +118,7 @@ function signup_(payload) {
   sheet.appendRow([
     new Date().toISOString(),
     userId,
-    displayName,
+    sheetSafe_(displayName),
     salt,
     hashPassword_(password, salt),
     "user",
@@ -105,6 +135,9 @@ function signup_(payload) {
 function login_(payload) {
   const userId = normalizeUserId_(payload.userId);
   const password = String(payload.password || "");
+  if (!userId || userId.length > 40 || password.length > 200) {
+    throw new Error("계정 또는 비밀번호가 올바르지 않습니다.");
+  }
   assertLoginAllowed_(userId);
 
   const found = findUserRow_(userId);
@@ -183,40 +216,263 @@ function buildSpreadsheetAccessMessage_(error) {
   return message || "구글시트 데이터를 읽지 못했습니다.";
 }
 
+function salesSummary_(payload) {
+  requireUser_(payload.token);
+  const cached = getCacheJson_("salesSummary:v2");
+  if (cached) return cached;
+
+  const spreadsheet = SpreadsheetApp.openById(CONFIG.spreadsheetId);
+  const teams = [];
+  const errors = [];
+
+  SALES_SHEETS.forEach((config) => {
+    const found = findSalesSheet_(spreadsheet, config.sheets, config.fallbackKeyword);
+    if (!found.sheet) {
+      errors.push(`${config.name}: 시트를 찾을 수 없습니다.`);
+      return;
+    }
+
+    try {
+      const values = found.sheet.getRange(3, 1, 2, 17).getDisplayValues();
+      teams.push({
+        match: config.match,
+        name: config.name,
+        sheetName: found.sheetName,
+        updatedAt: new Date().toISOString(),
+        ...buildSalesSummary_(values),
+      });
+    } catch (error) {
+      errors.push(`${config.name}: ${error.message || "매출 요약을 읽지 못했습니다."}`);
+    }
+  });
+
+  const result = { ok: true, teams, errors };
+  setCacheJson_("salesSummary:v2", result, 60);
+  return result;
+}
+
+function findSalesSheet_(spreadsheet, names, fallbackKeyword) {
+  for (const sheetName of names) {
+    const sheet = spreadsheet.getSheetByName(sheetName);
+    if (sheet) return { sheet, sheetName };
+  }
+  if (fallbackKeyword) {
+    const keyword = normalizeSheetName_(fallbackKeyword);
+    const matched = spreadsheet.getSheets().find((sheet) => normalizeSheetName_(sheet.getName()).includes(keyword));
+    if (matched) return { sheet: matched, sheetName: matched.getName() };
+  }
+  return { sheet: null, sheetName: "" };
+}
+
+function normalizeSheetName_(value) {
+  return String(value || "").replace(/\s+/g, "").toLowerCase();
+}
+
+function buildSalesSummary_(rows) {
+  const targetRow = rows[0] || [];
+  const actualRow = rows[1] || [];
+  const months = SALES_MONTH_COLUMNS.map((column, index) => {
+    const target = parseNumber_(targetRow[column]);
+    const actual = parseNumber_(actualRow[column]);
+    return {
+      month: index + 1,
+      target,
+      actual,
+      rate: target ? actual / target : 0,
+    };
+  });
+  const annualTarget = parseNumber_(targetRow[16]);
+  const annualActual = parseNumber_(actualRow[16]);
+  return {
+    months,
+    annualTarget,
+    annualActual,
+    annualRate: annualTarget ? annualActual / annualTarget : 0,
+  };
+}
+
+function inventorySummary_(payload) {
+  requireUser_(payload.token);
+  const cached = getCacheJson_("inventorySummary:v2");
+  if (cached) return cached;
+
+  const sheet = SpreadsheetApp.openById(CONFIG.spreadsheetId).getSheetByName("제품회전율");
+  if (!sheet) throw new Error("제품회전율 시트를 찾을 수 없습니다.");
+
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 2) return { ok: true, products: [] };
+
+  const rowCount = lastRow - 2;
+  const productInfo = sheet.getRange(3, 6, rowCount, 4).getDisplayValues();
+  const salesQuantities = sheet.getRange(3, INVENTORY_COLUMNS.salesQuantity + 1, rowCount, 1).getDisplayValues();
+  const stocks = sheet.getRange(3, INVENTORY_COLUMNS.periodStock + 1, rowCount, 1).getDisplayValues();
+  const amounts = sheet.getRange(3, INVENTORY_COLUMNS.periodCostAmount + 1, rowCount, 1).getDisplayValues();
+  const products = productInfo
+    .map((row, index) => rowToInventoryProduct_(row, salesQuantities[index][0], stocks[index][0], amounts[index][0]))
+    .filter((product) =>
+      isSnowlineProductCode_(product.code) &&
+      product.name &&
+      !isExcludedInventoryProductName_(product.name) &&
+      product.stock > 0 &&
+      isInventoryStatus_(product.status)
+    );
+
+  const result = { ok: true, products, updatedAt: new Date().toISOString() };
+  setCacheJson_("inventorySummary:v2", result, 60);
+  return result;
+}
+
+function rowToInventoryProduct_(productRow, salesQuantityValue, stockValue, amountValue) {
+  const salesQuantity = parseNumber_(salesQuantityValue);
+  const stock = parseNumber_(stockValue);
+  const amount = parseNumber_(amountValue);
+  const turnover = stock ? salesQuantity / stock : 0;
+  return {
+    code: cleanText_(productRow[0]),
+    name: cleanText_(productRow[1]),
+    salePrice: parseNumber_(productRow[3]),
+    stock,
+    amount,
+    status: getTurnoverStatus_(turnover),
+    turnover,
+  };
+}
+
+function getTurnoverStatus_(turnover) {
+  if (turnover < 0.8) return "처분";
+  if (turnover < 0.9) return "위험";
+  if (turnover < 1) return "관심";
+  return "안전";
+}
+
+function isInventoryStatus_(status) {
+  return ["안전", "관심", "위험", "처분"].includes(status);
+}
+
+function isSnowlineProductCode_(code) {
+  return String(code || "").trim().toUpperCase().startsWith("SN");
+}
+
+function isExcludedInventoryProductName_(name) {
+  return String(name || "").includes("이지캠핑");
+}
+
+function csRecords_(payload) {
+  requireUser_(payload.token);
+  const cached = getCacheJson_("csRecords:v1");
+  if (cached) return cached;
+
+  const sheet = csSheet_();
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 4) return { ok: true, rows: [] };
+
+  const values = sheet.getRange(1, 1, lastRow, Math.max(sheet.getLastColumn(), 16)).getDisplayValues();
+  const rows = values
+    .map((row, index) => ({
+      rowNumber: index + 1,
+      date: row[0],
+      channel: row[1],
+      customer: row[2],
+      category: row[3],
+      code: row[4],
+      product: row[5],
+      content: row[8],
+      totalCost: parseNumber_(row[14]),
+      manager: row[15],
+    }))
+    .filter((row) => row.rowNumber >= 4 && (row.date || row.product || row.content));
+
+  const result = { ok: true, rows, updatedAt: new Date().toISOString() };
+  setCacheJson_("csRecords:v1", result, 30);
+  return result;
+}
+
 function addCs_(payload) {
   const user = requireUser_(payload.token);
   const entry = payload.entry || {};
+  const sheet = csSheet_();
+  const row = buildCsRow_(entry, user);
+
+  sheet.appendRow(row);
+  removeCache_(["csRecords:v1"]);
+  audit_("cs_add", user.userId, `${row[1]} / ${row[5] || row[2] || "no_subject"}`);
+  return { ok: true, rowNumber: sheet.getLastRow() };
+}
+
+function updateCs_(payload) {
+  const user = requireUser_(payload.token);
+  const entry = payload.entry || {};
+  const rowNumber = Number(entry.rowNumber || 0);
+
+  if (!Number.isInteger(rowNumber) || rowNumber < 4) throw new Error("수정할 CS 상담을 찾을 수 없습니다.");
+
+  const sheet = csSheet_();
+  const lastRow = sheet.getLastRow();
+  if (rowNumber > lastRow) throw new Error("수정할 CS 상담을 찾을 수 없습니다.");
+
+  const currentRow = sheet.getRange(rowNumber, 1, 1, Math.max(sheet.getLastColumn(), 16)).getDisplayValues()[0];
+  assertCanModifyCs_(user, currentRow, "수정");
+  const row = buildCsRow_(entry, user, currentRow[0], currentRow);
+  sheet.getRange(rowNumber, 1, 1, row.length).setValues([row]);
+  removeCache_(["csRecords:v1"]);
+  audit_("cs_update", user.userId, `${rowNumber} / ${row[1]} / ${row[5] || row[2] || "no_subject"}`);
+  return { ok: true, rowNumber };
+}
+
+function deleteCs_(payload) {
+  const user = requireUser_(payload.token);
+  const rowNumber = Number(payload.rowNumber || 0);
+
+  if (!Number.isInteger(rowNumber) || rowNumber < 4) throw new Error("삭제할 CS 상담을 찾을 수 없습니다.");
+
+  const sheet = csSheet_();
+  const lastRow = sheet.getLastRow();
+  if (rowNumber > lastRow) throw new Error("삭제할 CS 상담을 찾을 수 없습니다.");
+
+  const currentRow = sheet.getRange(rowNumber, 1, 1, Math.max(sheet.getLastColumn(), 16)).getDisplayValues()[0];
+  assertCanModifyCs_(user, currentRow, "삭제");
+  sheet.deleteRow(rowNumber);
+  removeCache_(["csRecords:v1"]);
+  audit_("cs_delete", user.userId, `${rowNumber} / ${cleanText_(currentRow[1])} / ${cleanText_(currentRow[5]) || cleanText_(currentRow[2]) || "no_subject"}`);
+  return { ok: true, rowNumber };
+}
+
+function assertCanModifyCs_(user, row, actionLabel) {
+  if (user.role === "admin" || user.userId === CONFIG.adminUserId) return;
+  const manager = cleanText_(row[15]);
+  const userNames = [user.userId, user.displayName].map((value) => cleanText_(value)).filter(Boolean);
+  if (manager && userNames.includes(manager)) return;
+  throw new Error(`본인이 등록한 상담 또는 관리자만 ${actionLabel || "변경"}할 수 있습니다.`);
+}
+
+function csSheet_() {
+  const sheet = SpreadsheetApp.openById(CONFIG.spreadsheetId).getSheetByName("CS DB");
+  if (!sheet) throw new Error("CS DB 시트를 찾을 수 없습니다.");
+  return sheet;
+}
+
+function buildCsRow_(entry, user, fallbackDate, currentRow) {
   const channel = cleanText_(entry.channel);
   const content = cleanText_(entry.content);
 
   if (!channel) throw new Error("채널을 입력해주세요.");
   if (!content) throw new Error("상담내용을 입력해주세요.");
 
-  const sheet = SpreadsheetApp.openById(CONFIG.spreadsheetId).getSheetByName("CS DB");
-  if (!sheet) throw new Error("CS DB 시트를 찾을 수 없습니다.");
-
-  const manager = cleanText_(entry.manager) || user.displayName || user.userId;
-  const row = [
-    cleanText_(entry.date) || Utilities.formatDate(new Date(), "Asia/Seoul", "yyyy. M. d. a h:mm:ss"),
-    channel,
-    cleanText_(entry.customer),
-    cleanText_(entry.category),
-    cleanText_(entry.code),
-    cleanText_(entry.product),
-    "",
-    "",
-    content,
-    "",
-    "",
-    "",
-    "",
-    parseNumber_(entry.totalCost),
-    manager,
-  ];
-
-  sheet.appendRow(row);
-  audit_("cs_add", user.userId, `${channel} / ${cleanText_(entry.product) || cleanText_(entry.customer) || "no_subject"}`);
-  return { ok: true };
+  const manager = user.displayName || user.userId;
+  const row = Array.from({ length: 16 }, (_, index) => currentRow?.[index] || "");
+  row[0] = cleanText_(entry.date) || fallbackDate || Utilities.formatDate(new Date(), "Asia/Seoul", "yyyy. M. d. a h:mm:ss");
+  row[1] = channel;
+  row[2] = cleanText_(entry.customer);
+  row[3] = cleanText_(entry.category);
+  row[4] = cleanText_(entry.code);
+  row[5] = cleanText_(entry.product);
+  row[8] = content;
+  row[14] = parseNumber_(entry.totalCost);
+  row[15] = manager;
+  [0, 1, 2, 3, 4, 5, 8, 15].forEach((index) => {
+    row[index] = sheetSafe_(row[index]);
+  });
+  return row;
 }
 
 function listPending_(payload) {
@@ -382,7 +638,18 @@ function normalizeUserId_(value) {
 }
 
 function cleanText_(value) {
-  return String(value || "").trim().replace(/\s+/g, " ");
+  return String(value || "")
+    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .replace(/[<>]/g, "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, 1000);
+}
+
+// 시트에 기록되는 사용자 입력이 수식(=, +, -, @)으로 실행되지 않도록 텍스트로 고정한다.
+function sheetSafe_(value) {
+  const text = String(value == null ? "" : value);
+  return /^[\s]*[=+\-@]/.test(text) ? `'${text}` : text;
 }
 
 function validateUserId_(value) {
@@ -454,9 +721,40 @@ function csvCell_(value) {
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
+function getCacheJson_(key) {
+  try {
+    const text = CacheService.getScriptCache().get(key);
+    return text ? JSON.parse(text) : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function setCacheJson_(key, value, seconds) {
+  try {
+    CacheService.getScriptCache().put(key, JSON.stringify(value), seconds);
+  } catch (error) {
+    // Cache entries are an optimization only; ignore size or service limits.
+  }
+}
+
+function removeCache_(keys) {
+  try {
+    CacheService.getScriptCache().removeAll(keys);
+  } catch (error) {
+    // Cache invalidation failure should not block data writes.
+  }
+}
+
 function audit_(action, userId, detail) {
   const sheet = SpreadsheetApp.openById(CONFIG.spreadsheetId).getSheetByName(AUDIT_SHEET);
-  if (sheet) sheet.appendRow([new Date().toISOString(), action, userId, detail || ""]);
+  if (!sheet) return;
+  sheet.appendRow([
+    new Date().toISOString(),
+    sheetSafe_(String(action || "").slice(0, 60)),
+    sheetSafe_(String(userId || "").slice(0, 80)),
+    sheetSafe_(String(detail || "").slice(0, 300)),
+  ]);
 }
 
 function notifySignup_(userId, displayName) {

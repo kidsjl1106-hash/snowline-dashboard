@@ -1,4 +1,11 @@
 (function () {
+  // GitHub Pages는 X-Frame-Options/frame-ancestors 헤더를 적용하지 않으므로
+  // 다른 사이트의 프레임 안에서 열리면 화면을 렌더링하지 않는다(클릭재킹 방지).
+  if (window.top !== window.self) {
+    document.documentElement.hidden = true;
+    return;
+  }
+
   const config = window.SNOWLINE_AUTH_CONFIG || {};
   const apiUrl = String(config.apiUrl || "").trim();
   const sessionKey = config.sessionKey || "snowline_dashboard_session";

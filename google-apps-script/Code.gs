@@ -118,7 +118,7 @@ function signup_(payload) {
   sheet.appendRow([
     new Date().toISOString(),
     userId,
-    displayName,
+    sheetSafe_(displayName),
     salt,
     hashPassword_(password, salt),
     "user",
@@ -135,6 +135,9 @@ function signup_(payload) {
 function login_(payload) {
   const userId = normalizeUserId_(payload.userId);
   const password = String(payload.password || "");
+  if (!userId || userId.length > 40 || password.length > 200) {
+    throw new Error("계정 또는 비밀번호가 올바르지 않습니다.");
+  }
   assertLoginAllowed_(userId);
 
   const found = findUserRow_(userId);
@@ -401,13 +404,14 @@ function updateCs_(payload) {
   const entry = payload.entry || {};
   const rowNumber = Number(entry.rowNumber || 0);
 
-  if (!rowNumber || rowNumber < 2) throw new Error("수정할 CS 상담을 찾을 수 없습니다.");
+  if (!Number.isInteger(rowNumber) || rowNumber < 4) throw new Error("수정할 CS 상담을 찾을 수 없습니다.");
 
   const sheet = csSheet_();
   const lastRow = sheet.getLastRow();
   if (rowNumber > lastRow) throw new Error("수정할 CS 상담을 찾을 수 없습니다.");
 
   const currentRow = sheet.getRange(rowNumber, 1, 1, Math.max(sheet.getLastColumn(), 16)).getDisplayValues()[0];
+  assertCanModifyCs_(user, currentRow, "수정");
   const row = buildCsRow_(entry, user, currentRow[0], currentRow);
   sheet.getRange(rowNumber, 1, 1, row.length).setValues([row]);
   removeCache_(["csRecords:v1"]);
@@ -419,26 +423,26 @@ function deleteCs_(payload) {
   const user = requireUser_(payload.token);
   const rowNumber = Number(payload.rowNumber || 0);
 
-  if (!rowNumber || rowNumber < 4) throw new Error("삭제할 CS 상담을 찾을 수 없습니다.");
+  if (!Number.isInteger(rowNumber) || rowNumber < 4) throw new Error("삭제할 CS 상담을 찾을 수 없습니다.");
 
   const sheet = csSheet_();
   const lastRow = sheet.getLastRow();
   if (rowNumber > lastRow) throw new Error("삭제할 CS 상담을 찾을 수 없습니다.");
 
   const currentRow = sheet.getRange(rowNumber, 1, 1, Math.max(sheet.getLastColumn(), 16)).getDisplayValues()[0];
-  assertCanDeleteCs_(user, currentRow);
+  assertCanModifyCs_(user, currentRow, "삭제");
   sheet.deleteRow(rowNumber);
   removeCache_(["csRecords:v1"]);
   audit_("cs_delete", user.userId, `${rowNumber} / ${cleanText_(currentRow[1])} / ${cleanText_(currentRow[5]) || cleanText_(currentRow[2]) || "no_subject"}`);
   return { ok: true, rowNumber };
 }
 
-function assertCanDeleteCs_(user, row) {
+function assertCanModifyCs_(user, row, actionLabel) {
   if (user.role === "admin" || user.userId === CONFIG.adminUserId) return;
   const manager = cleanText_(row[15]);
   const userNames = [user.userId, user.displayName].map((value) => cleanText_(value)).filter(Boolean);
   if (manager && userNames.includes(manager)) return;
-  throw new Error("본인이 등록한 상담 또는 관리자만 삭제할 수 있습니다.");
+  throw new Error(`본인이 등록한 상담 또는 관리자만 ${actionLabel || "변경"}할 수 있습니다.`);
 }
 
 function csSheet_() {
@@ -465,6 +469,9 @@ function buildCsRow_(entry, user, fallbackDate, currentRow) {
   row[8] = content;
   row[14] = parseNumber_(entry.totalCost);
   row[15] = manager;
+  [0, 1, 2, 3, 4, 5, 8, 15].forEach((index) => {
+    row[index] = sheetSafe_(row[index]);
+  });
   return row;
 }
 
@@ -639,6 +646,12 @@ function cleanText_(value) {
     .slice(0, 1000);
 }
 
+// 시트에 기록되는 사용자 입력이 수식(=, +, -, @)으로 실행되지 않도록 텍스트로 고정한다.
+function sheetSafe_(value) {
+  const text = String(value == null ? "" : value);
+  return /^[\s]*[=+\-@]/.test(text) ? `'${text}` : text;
+}
+
 function validateUserId_(value) {
   if (!/^[가-힣]{2,40}$/.test(value)) {
     throw new Error("계정 이름은 공백 없이 한글 2~40자로 입력해주세요.");
@@ -735,7 +748,13 @@ function removeCache_(keys) {
 
 function audit_(action, userId, detail) {
   const sheet = SpreadsheetApp.openById(CONFIG.spreadsheetId).getSheetByName(AUDIT_SHEET);
-  if (sheet) sheet.appendRow([new Date().toISOString(), action, userId, detail || ""]);
+  if (!sheet) return;
+  sheet.appendRow([
+    new Date().toISOString(),
+    sheetSafe_(String(action || "").slice(0, 60)),
+    sheetSafe_(String(userId || "").slice(0, 80)),
+    sheetSafe_(String(detail || "").slice(0, 300)),
+  ]);
 }
 
 function notifySignup_(userId, displayName) {
