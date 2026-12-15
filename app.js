@@ -2,7 +2,15 @@ const SHEETS = {
   inventoryTurnover: "제품회전율",
 };
 const SHEET_FETCH_TIMEOUT_MS = 60000;
-const ANNUAL_SAFE_TURNOVER = 1;
+// 재고트리거 판정 기준: 구글시트 "통합대시보드" 탭 P3:P5, P7과 동일.
+// 연간 회전율 = 기간판매 수량 ÷ 총재고 × 365 ÷ 조회기간 일수. 서버가 시트 값을 내려주면 그 값으로 대체된다.
+const DEFAULT_INVENTORY_CRITERIA = { safe: 2, consider: 1.5, watch: 1, periodDays: 365 };
+const INVENTORY_STATUS_LABELS = {
+  안전: "안전",
+  관심: "관심(행사기획)",
+  위험: "위험(행사진행)",
+  고려: "고려(행사고려)",
+};
 // 제품회전율 시트(2026-12 개편 양식) 열 위치, 0부터 시작. 1~2행 머리글, 3행부터 데이터.
 const INVENTORY_COLUMNS = {
   code: 2, // C 상품코드
@@ -29,7 +37,7 @@ const HTML_ENTITIES = {
 };
 const BUILD_INFO = {
   channel: "GitHub Upload",
-  version: "2026.12.15b",
+  version: "2026.12.15c",
 };
 
 const state = {
@@ -43,6 +51,7 @@ const state = {
   teams: [],
   products: [],
   inventoryProducts: [],
+  inventoryCriteria: { ...DEFAULT_INVENTORY_CRITERIA },
 };
 let dashboardStarted = false;
 
@@ -251,10 +260,15 @@ async function fetchInventoryProducts() {
       "재고 요약 데이터 조회 응답이 지연되고 있습니다.",
     );
     // 서버가 구 양식 기준이면 빈 목록이 오므로, 이 경우 시트 원본을 직접 읽어 새 양식으로 계산한다.
-    if (Array.isArray(result.products) && result.products.length) return result.products;
+    // 연간 환산 회전율(annualized)이 없는 구버전 서버 응답이면 시트 원본을 직접 읽어 계산한다.
+    if (Array.isArray(result.products) && result.products.length && result.annualized) {
+      state.inventoryCriteria = normalizeInventoryCriteria(result.criteria);
+      return result.products.map((product) => ({ ...product, status: getTurnoverStatus(product.turnover) }));
+    }
     throw new Error(result.error || "재고 요약 데이터가 비어 있습니다.");
   } catch (error) {
     console.warn("Inventory summary API failed, falling back to CSV sheet load.", error);
+    state.inventoryCriteria = { ...DEFAULT_INVENTORY_CRITERIA };
     return parseInventoryProducts(await fetchSheet(SHEETS.inventoryTurnover));
   }
 }
@@ -390,10 +404,10 @@ function parseInventory(products = []) {
   }, {});
 
   return [
-    { label: "안전", value: counts["안전"] || 0 },
-    { label: "관심", value: counts["관심"] || 0 },
-    { label: "위험", value: counts["위험"] || 0 },
-    { label: "처분", value: counts["처분"] || 0 },
+    { label: INVENTORY_STATUS_LABELS["안전"], value: counts["안전"] || 0 },
+    { label: INVENTORY_STATUS_LABELS["관심"], value: counts["관심"] || 0 },
+    { label: INVENTORY_STATUS_LABELS["위험"], value: counts["위험"] || 0 },
+    { label: INVENTORY_STATUS_LABELS["고려"], value: counts["고려"] || 0 },
     { label: "총재고품목수", value: counts["총재고품목수"] || 0 },
   ];
 }
@@ -622,7 +636,7 @@ function parseInventoryProducts(rows) {
       const salesQuantity = toNumber(row[INVENTORY_COLUMNS.salesQuantity]);
       const stock = toNumber(row[INVENTORY_COLUMNS.periodStock]);
       const amount = toNumber(row[INVENTORY_COLUMNS.periodCostAmount]);
-      const turnover = stock ? salesQuantity / stock : 0;
+      const turnover = stock ? (salesQuantity / stock) * (365 / state.inventoryCriteria.periodDays) : 0;
       const code = String(row[INVENTORY_COLUMNS.code] || "").trim();
       return {
         code,
@@ -636,20 +650,9 @@ function parseInventoryProducts(rows) {
     })
     .filter(
       (row) =>
-        isSnowlineProductCode(row.code) &&
-        row.name &&
-        !isExcludedInventoryProductName(row.name) &&
-        row.stock > 0 &&
-        isInventoryStatus(row.status),
+        // 시트 집계식과 동일: 상품코드가 있고 총재고가 0보다 큰 품목 전체.
+        row.code && row.stock > 0,
     );
-}
-
-function isSnowlineProductCode(code) {
-  return String(code || "").trim().toUpperCase().startsWith("SN");
-}
-
-function isExcludedInventoryProductName(name) {
-  return String(name || "").includes("이지캠핑");
 }
 
 function render() {
@@ -748,7 +751,7 @@ function renderInventory() {
     .map((item) => `<button class="inventory-item" type="button" data-status="${escapeAttribute(item.label)}">
       <span>${escapeHtml(item.label)}</span>
       <strong>${formatNumber(item.value)}</strong>
-      <small>제품회전율 기준 상세 보기</small>
+      <small>연간 회전율 기준 상세 보기</small>
     </button>`)
     .join("");
 
@@ -820,7 +823,7 @@ function renderInventoryRisk() {
   if (!els.inventoryRiskBody) return;
   const products = getInventoryRiskProducts();
   els.inventoryRiskSummary.textContent = products.length
-    ? `위험/처분/관심 ${formatNumber(products.length)}개`
+    ? `위험/관심/고려 ${formatNumber(products.length)}개`
     : "재고 위험 품목 없음";
 
   if (!products.length) {
@@ -830,7 +833,7 @@ function renderInventoryRisk() {
 
   els.inventoryRiskBody.innerHTML = products.slice(0, 50)
     .map((product) => `<tr>
-      <td><span class="status-pill ${getInventoryStatusKey(product.status)}">${escapeHtml(product.status)}</span></td>
+      <td><span class="status-pill ${getInventoryStatusKey(product.status)}">${escapeHtml(INVENTORY_STATUS_LABELS[product.status] || product.status)}</span></td>
       <td>${escapeHtml(product.code)}</td>
       <td class="product-name">${escapeHtml(product.name)}</td>
       <td>${formatNumber(product.turnover)}</td>
@@ -848,7 +851,7 @@ function renderReports(teams) {
   const cards = [
     { label: "매출 목표", value: formatWon(total.target || 0), sub: `달성률 ${formatPercent(total.rate || 0)}` },
     { label: "현재 실적", value: formatWon(total.actual || 0), sub: `월간 ${formatPercent(total.monthlyRate || 0)}` },
-    { label: "재고 위험", value: `${formatNumber(riskProducts.length)}개`, sub: `위험/처분/관심 품목` },
+    { label: "재고 위험", value: `${formatNumber(riskProducts.length)}개`, sub: `위험/관심/고려 품목` },
   ];
 
   els.reportSummaryGrid.innerHTML = cards
@@ -886,7 +889,7 @@ function buildActionItems(teams) {
       type: "재고",
       item: product.name,
       basis: `${product.status} · 재고금액(원가) ${formatWon(product.amount)}`,
-      priority: product.status === "위험" || product.status === "처분" ? "높음" : "보통",
+      priority: product.status === "위험" ? "높음" : "보통",
       status: "검토",
     });
   });
@@ -906,25 +909,17 @@ function renderActionRow(item) {
 
 function getInventoryRiskProducts() {
   return state.inventoryProducts
-    .filter((product) => ["위험", "처분", "관심"].includes(product.status))
+    .filter((product) => ["위험", "관심", "고려"].includes(product.status))
     .sort((a, b) => {
-      const priority = { 처분: 0, 위험: 1, 관심: 2 };
+      const priority = { 위험: 0, 관심: 1, 고려: 2 };
       return priority[a.status] - priority[b.status] || b.amount - a.amount;
     });
 }
 
 function getInventoryActionLabel(status) {
-  if (status === "위험") return "품절/재고 검토";
-  if (status === "처분") return "처분/재고 검토";
-  return "회전율 확인";
-}
-
-function normalizeInventoryStatus(status) {
-  if (status.includes("위험")) return "위험";
-  if (status.includes("처분")) return "처분";
-  if (status.includes("관심")) return "관심";
-  if (status.includes("안전")) return "안전";
-  return status;
+  if (status === "위험") return "행사 진행";
+  if (status === "관심") return "행사 기획";
+  return "행사 고려";
 }
 
 function getPriorityRank(priority) {
@@ -1086,7 +1081,7 @@ function openInventoryModal(statusLabel) {
   } else {
     els.inventoryModalBody.innerHTML = products
       .map((product) => `<tr>
-        <td>${escapeHtml(product.status)}</td>
+        <td>${escapeHtml(INVENTORY_STATUS_LABELS[product.status] || product.status)}</td>
         <td>${escapeHtml(product.code)}</td>
         <td class="product-name">${escapeHtml(product.name)}</td>
         <td>${formatNumber(product.turnover)}</td>
@@ -1109,21 +1104,26 @@ function closeInventoryModal() {
 
 function getInventoryStatusKey(label) {
   if (label.includes("관심")) return "watch";
-  if (label.includes("처분")) return "clearance";
+  if (label.includes("고려")) return "clearance";
   if (label.includes("위험")) return "danger";
   if (label.includes("안전")) return "safe";
   return "all";
 }
 
-function isInventoryStatus(status) {
-  return ["안전", "관심", "처분", "위험"].some((key) => status.includes(key));
+function getTurnoverStatus(turnover) {
+  const criteria = state.inventoryCriteria;
+  if (turnover >= criteria.safe) return "안전";
+  if (turnover >= criteria.consider) return "고려";
+  if (turnover >= criteria.watch) return "관심";
+  return "위험";
 }
 
-function getTurnoverStatus(turnover) {
-  if (turnover < 0.8) return "처분";
-  if (turnover < 0.9) return "위험";
-  if (turnover < ANNUAL_SAFE_TURNOVER) return "관심";
-  return "안전";
+function normalizeInventoryCriteria(criteria = {}) {
+  const pick = (key) => {
+    const value = Number(criteria?.[key]);
+    return Number.isFinite(value) && value > 0 ? value : DEFAULT_INVENTORY_CRITERIA[key];
+  };
+  return { safe: pick("safe"), consider: pick("consider"), watch: pick("watch"), periodDays: pick("periodDays") };
 }
 
 function getRateClass(rate) {

@@ -301,7 +301,7 @@ function buildSalesSummary_(rows) {
 
 function inventorySummary_(payload) {
   requireUser_(payload.token);
-  const cached = getCacheJson_("inventorySummary:v3");
+  const cached = getCacheJson_("inventorySummary:v4");
   if (cached) return cached;
 
   const sheet = SpreadsheetApp.openById(CONFIG.spreadsheetId).getSheetByName("제품회전율");
@@ -315,54 +315,57 @@ function inventorySummary_(payload) {
   const salesQuantities = sheet.getRange(3, INVENTORY_COLUMNS.salesQuantity + 1, rowCount, 1).getDisplayValues();
   const stocks = sheet.getRange(3, INVENTORY_COLUMNS.periodStock + 1, rowCount, 1).getDisplayValues();
   const amounts = sheet.getRange(3, INVENTORY_COLUMNS.periodCostAmount + 1, rowCount, 1).getDisplayValues();
+  const criteria = readInventoryCriteria_();
+  // 통합대시보드 B3:B6 집계식과 동일: 상품코드가 있고 총재고가 0보다 큰 품목 전체.
   const products = productInfo
-    .map((row, index) => rowToInventoryProduct_(row, salesQuantities[index][0], stocks[index][0], amounts[index][0]))
-    .filter((product) =>
-      isSnowlineProductCode_(product.code) &&
-      product.name &&
-      !isExcludedInventoryProductName_(product.name) &&
-      product.stock > 0 &&
-      isInventoryStatus_(product.status)
-    );
+    .map((row, index) => rowToInventoryProduct_(row, salesQuantities[index][0], stocks[index][0], amounts[index][0], criteria))
+    .filter((product) => product.code && product.stock > 0);
 
-  const result = { ok: true, products, updatedAt: new Date().toISOString() };
-  setCacheJson_("inventorySummary:v3", result, 60);
+  const result = { ok: true, products, criteria, annualized: true, updatedAt: new Date().toISOString() };
+  setCacheJson_("inventorySummary:v4", result, 60);
   return result;
 }
 
-function rowToInventoryProduct_(productRow, salesQuantityValue, stockValue, amountValue) {
+// 재고트리거 판정 기준: "통합대시보드" 탭 P3(안전) P4(고려) P5(관심) P7(조회기간 일수).
+function readInventoryCriteria_() {
+  const defaults = { safe: 2, consider: 1.5, watch: 1, periodDays: 365 };
+  try {
+    const sheet = SpreadsheetApp.openById(CONFIG.spreadsheetId).getSheetByName("통합대시보드");
+    if (!sheet) return defaults;
+    const values = sheet.getRange("P3:P7").getValues().map((row) => Number(row[0]));
+    const pick = (value, fallback) => (Number.isFinite(value) && value > 0 ? value : fallback);
+    return {
+      safe: pick(values[0], defaults.safe),
+      consider: pick(values[1], defaults.consider),
+      watch: pick(values[2], defaults.watch),
+      periodDays: pick(values[4], defaults.periodDays),
+    };
+  } catch (error) {
+    return defaults;
+  }
+}
+
+function rowToInventoryProduct_(productRow, salesQuantityValue, stockValue, amountValue, criteria) {
   const salesQuantity = parseNumber_(salesQuantityValue);
   const stock = parseNumber_(stockValue);
   const amount = parseNumber_(amountValue);
-  const turnover = stock ? salesQuantity / stock : 0;
+  const turnover = stock ? (salesQuantity / stock) * (365 / criteria.periodDays) : 0;
   return {
     code: cleanText_(productRow[0]),
     name: cleanText_(productRow[1]),
     salePrice: parseNumber_(productRow[3]),
     stock,
     amount,
-    status: getTurnoverStatus_(turnover),
+    status: getTurnoverStatus_(turnover, criteria),
     turnover,
   };
 }
 
-function getTurnoverStatus_(turnover) {
-  if (turnover < 0.8) return "처분";
-  if (turnover < 0.9) return "위험";
-  if (turnover < 1) return "관심";
-  return "안전";
-}
-
-function isInventoryStatus_(status) {
-  return ["안전", "관심", "위험", "처분"].includes(status);
-}
-
-function isSnowlineProductCode_(code) {
-  return String(code || "").trim().toUpperCase().startsWith("SN");
-}
-
-function isExcludedInventoryProductName_(name) {
-  return String(name || "").includes("이지캠핑");
+function getTurnoverStatus_(turnover, criteria) {
+  if (turnover >= criteria.safe) return "안전";
+  if (turnover >= criteria.consider) return "고려";
+  if (turnover >= criteria.watch) return "관심";
+  return "위험";
 }
 
 function listPending_(payload) {
