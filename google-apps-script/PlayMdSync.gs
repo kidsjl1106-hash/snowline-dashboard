@@ -47,7 +47,7 @@ const PLAYMD = {
     "7월", "8월", "9월", "10월", "11월", "12월", "하반기", "합계"],
 
   // 복종별소진율현황(xsta5180q) — 상품별, 본사창고, 브랜드 CR·SN, 미사용상품 제외
-  // 조회기간: 전년도 1월 1일 ~ 실행일(한국시간)
+  // 조회기간: 매 실행마다 최근 2년 (실행일 기준 2년 전 다음 날 ~ 실행일, 한국시간)
   // PlayMD에서 엑셀로 내려받은 모양(A~AQ, 43열) 그대로 "제품회전율" 시트에 붙여넣음
   //   test 모드: "PlayMD_복종별소진율_테스트" 시트 / live 모드: "제품회전율" 시트
   sellThrough: {
@@ -282,9 +282,9 @@ function playMdFetchTeam_(session, year, teamCode) {
 /** 복종별소진율현황(상품별) 조회 → 전용 시트에 전체 덮어쓰기. 기록한 행 수 반환 */
 function syncSellThrough_(session, spreadsheet, startedAt) {
   const cfg = PLAYMD.sellThrough;
-  const thisYear = Number(Utilities.formatDate(startedAt, PLAYMD.timeZone, "yyyy"));
-  const fromDate = `${thisYear - 1}0101`;
+  // 최근 2년: 실행일(한국시간) 기준 2년 전 다음 날 ~ 실행일. 예) 2026-12-15 실행 → 20241216 ~ 20261215
   const toDate = Utilities.formatDate(startedAt, PLAYMD.timeZone, "yyyyMMdd");
+  const fromDate = twoYearsBefore_(toDate);
   const productBlockItem = { BR: cfg.brands.slice(), GB: [], SE: [], SS: [], ST: [], YY: [] };
 
   const rows = playMdPost_(session, "/api/xsta/xsta5180q_s01", {
@@ -401,6 +401,16 @@ function withSellThroughTotals_(products, width) {
   total[1] = "합계 >>>";
   body.push(total);
   return body;
+}
+
+/** "yyyyMMdd" → 2년 전 다음 날 "yyyyMMdd" */
+function twoYearsBefore_(yyyymmdd) {
+  const y = Number(yyyymmdd.slice(0, 4));
+  const m = Number(yyyymmdd.slice(4, 6));
+  const d = Number(yyyymmdd.slice(6, 8));
+  const from = new Date(Date.UTC(y - 2, m - 1, d + 1));
+  const pad = (v) => String(v).padStart(2, "0");
+  return `${from.getUTCFullYear()}${pad(from.getUTCMonth() + 1)}${pad(from.getUTCDate())}`;
 }
 
 function compareText_(a, b) {
