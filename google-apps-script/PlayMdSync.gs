@@ -502,7 +502,13 @@ function writePlayMdLog_(startedAt, mode, year, results) {
       mode,
       year,
       failed.length ? "실패 " + failed.length + "건" : "성공",
-      results.map((r) => (r.ok ? `${r.team} OK` : `${r.team} 실패: ${r.error}`)).join(" / "),
+      results
+        .map((r) => {
+          if (!r.ok) return `${r.team} 실패: ${r.error}`;
+          const extra = [r.rows ? `${r.rows}행` : "", r.created ? "시트 새로 만듦" : ""].filter(Boolean).join(", ");
+          return `${r.team} OK${extra ? ` (${extra})` : ""}`;
+        })
+        .join(" / "),
     ]);
   } catch (e) {
     console.error("동기화 로그 기록 실패: " + e.message);
