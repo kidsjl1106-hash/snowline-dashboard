@@ -26,7 +26,7 @@
 const PLAYMD = {
   baseUrl: "https://playmd.xmd.co.kr",
   timeZone: "Asia/Seoul",
-  triggerHour: 8,
+  triggerHour: 7,
   testSheet: "PlayMD_테스트",
   logSheet: "PlayMD_동기화로그",
   teams: [
@@ -47,33 +47,50 @@ const PLAYMD = {
     "7월", "8월", "9월", "10월", "11월", "12월", "하반기", "합계"],
 
   // 복종별소진율현황(xsta5180q) — 상품별, 본사창고, 브랜드 CR·SN, 미사용상품 제외
-  // 조회기간: 전년도 1월 1일 ~ 실행일(한국시간). 테스트/라이브 모드와 상관없이 전용 시트에 기록.
+  // 조회기간: 전년도 1월 1일 ~ 실행일(한국시간)
+  // PlayMD에서 엑셀로 내려받은 모양(A~AQ, 43열) 그대로 "제품회전율" 시트에 붙여넣음
+  //   test 모드: "PlayMD_복종별소진율_테스트" 시트 / live 모드: "제품회전율" 시트
   sellThrough: {
-    sheet: "PlayMD_복종별소진율",
+    liveSheet: "제품회전율",
+    testSheet: "PlayMD_복종별소진율_테스트",
     warehouse: "01",
     brands: ["CR", "SN"],
     brandLabel: "브랜드:[CR:크레이지(온라인용품), SN:SNOWLINE]",
     excludeUnused: true,
+    // 엑셀 1행(그룹 머리글)과 2행(열 머리글)
+    headerTop: ["⇅", "복종명", "상품코드", "상품명", "TAG가", "현재가", "원가",
+      "입고", "", "", "", "기간입고", "", "", "기간판매", "", "", "", "", "", "",
+      "기간소진율", "", "", "", "누계판매", "", "", "", "", "", "",
+      "누계소진율", "", "", "", "재고", "", "", "", "", "", ""],
+    headerSub: ["", "", "", "", "", "", "",
+      "수량", "입고가금액", "현재가금액", "TAG가금액",
+      "수량", "입고가금액", "TAG가금액",
+      "수량", "금액", "TAG가금액", "실판매금액", "마일리지", "에누리", "원가금액",
+      "수량(%)", "입고가금액(%)", "현재가금액(%)", "TAG가금액(%)",
+      "수량", "금액", "TAG가금액", "실판매금액", "마일리지", "에누리", "원가금액",
+      "수량(%)", "입고가금액(%)", "현재가금액(%)", "TAG가금액(%)",
+      "창고", "창고금액", "매장", "매장금액", "총재고", "총재고금액", "총재고원가"],
+    // 각 열 값: 응답 필드명 또는 (row, n, index) => 값. n(필드)는 숫자로 변환한 값
     columns: [
-      ["CSUBSUBCD", "복종코드"], ["CSUBSUBNM", "복종명"], ["GODCD", "상품코드"], ["GODCDNM", "상품명"],
-      ["PMSTTAGPR", "TAG가"], ["PMSTCURPR", "현재가"], ["WONPR", "원가"], ["CCSTNM", "거래처"], ["SGREDT", "등록일"],
-      ["INPQT", "입고_수량"], ["INPAMT", "입고_입고가금액"], ["INPSALAMT", "입고_현재가금액"], ["INPTAGAMT", "입고_TAG가금액"],
-      ["WINPQT", "기간입고_수량"], ["WINPAMT", "기간입고_입고가금액"],
-      ["WSALQT", "기간판매_수량"], ["WSALAMT", "기간판매_금액"], ["PSILSALPR", "기간판매_실판매금액"],
-      ["PASALMIL", "기간판매_마일리지"], ["PASALPCSA", "기간판매_에누리"],
-      ["WQT_RATE", "기간소진율_수량(%)"], ["WAMT_RATE", "기간소진율_입고가금액(%)"],
-      ["WSAMT_RATE", "기간소진율_현재가금액(%)"], ["WTAMT_RATE", "기간소진율_TAG가금액(%)"],
-      ["TSALQT", "누계판매_수량"], ["TSALAMT", "누계판매_금액"], ["SILSALPR", "누계판매_실판매금액"],
-      ["ASALMIL", "누계판매_마일리지"], ["ASALPCSA", "누계판매_에누리"],
-      ["TQT_RATE", "누계소진율_수량(%)"], ["TAMT_RATE", "누계소진율_입고가금액(%)"],
-      ["TSAMT_RATE", "누계소진율_현재가금액(%)"], ["TTAMT_RATE", "누계소진율_TAG가금액(%)"],
-      ["STKWQT", "재고_창고"], ["STKAQT", "재고_매장"], ["STKTQT", "재고_총재고"],
+      (r, n, i) => i + 1, "CSUBSUBNM", "GODCD", "GODCDNM", "PMSTTAGPR", "PMSTCURPR", "WONPR",
+      "INPQT", "INPAMT", "INPSALAMT", "INPTAGAMT",
+      "WINPQT", "WINPAMT", (r, n) => n("PMSTTAGPR") * n("WINPQT"),
+      "WSALQT", "WSALAMT", (r, n) => n("PMSTTAGPR") * n("WSALQT"), "PSILSALPR", "PASALMIL", "PASALPCSA",
+      (r, n) => Math.round(n("WONPR") * n("WSALQT")),
+      "WQT_RATE", "WAMT_RATE", "WSAMT_RATE", "WTAMT_RATE",
+      "TSALQT", "TSALAMT", (r, n) => n("PMSTTAGPR") * n("TSALQT"), "SILSALPR", "ASALMIL", "ASALPCSA",
+      (r, n) => Math.round(n("WONPR") * n("TSALQT")),
+      "TQT_RATE", "TAMT_RATE", "TSAMT_RATE", "TTAMT_RATE",
+      "STKWQT", (r, n) => n("STKWQT") * n("PMSTCURPR"),
+      "STKAQT", (r, n) => n("STKAQT") * n("PMSTCURPR"),
+      "STKTQT", (r, n) => n("STKTQT") * n("PMSTCURPR"),
+      (r, n) => Math.round(n("STKTQT") * n("WONPR")),
     ],
-    textFields: ["CSUBSUBCD", "CSUBSUBNM", "GODCD", "GODCDNM", "CCSTNM", "SGREDT"],
+    textFields: ["CSUBSUBNM", "GODCD", "GODCDNM"],
   },
 };
 
-/** 매일 오전 8시(한국시간) 트리거에서 실행되는 함수 */
+/** 매일 오전 7시~8시(한국시간) 트리거에서 실행되는 함수 */
 function playMdDailySync() {
   playMdSyncNow();
 }
@@ -131,7 +148,7 @@ function playMdSyncNow() {
   return results;
 }
 
-/** 매일 오전 8시 트리거 설치 (기존 동기화 트리거는 지우고 다시 만듦) */
+/** 매일 오전 7~8시 트리거 설치 (기존 동기화 트리거는 지우고 다시 만듦) */
 function playMdInstallDailyTrigger() {
   playMdRemoveTriggers();
   ScriptApp.newTrigger("playMdDailySync")
@@ -289,29 +306,115 @@ function syncSellThrough_(session, spreadsheet, startedAt) {
   });
   if (!rows.length) throw new Error("PlayMD 응답에 데이터가 없습니다.");
 
-  const text = new Set(cfg.textFields);
-  const header = cfg.columns.map(([, label]) => label);
-  const body = rows.map((row) =>
-    cfg.columns.map(([field]) => {
-      const raw = row[field];
-      if (text.has(field)) return raw == null ? "" : String(raw);
-      const n = Number(raw);
-      return Number.isFinite(n) ? n : raw || "";
-    })
+  // PlayMD 엑셀과 같은 순서: 복종명 → 상품코드
+  const sorted = rows.slice().sort((a, b) =>
+    compareText_(a.CSUBSUBNM, b.CSUBSUBNM) || compareText_(a.GODCD, b.GODCD)
   );
 
-  const sheet = spreadsheet.getSheetByName(cfg.sheet) || spreadsheet.insertSheet(cfg.sheet);
-  const stamp = Utilities.formatDate(startedAt, PLAYMD.timeZone, "yyyy-MM-dd HH:mm:ss");
-  const info = [`PlayMD 복종별소진율현황 · 기간 ${fromDate}~${toDate} · 창고 ${cfg.warehouse} · ${cfg.brandLabel} · ${stamp} 기준`];
-  sheet.clearContents();
-  sheet.getRange(1, 1, 1, header.length).setValues([info.concat(Array(header.length - 1).fill(""))]);
-  sheet.getRange(2, 1, 1, header.length).setValues([header]);
-  // 상품코드·등록일 등이 숫자로 바뀌지 않도록 텍스트 열은 서식을 텍스트로 지정
-  cfg.columns.forEach(([field], i) => {
-    if (text.has(field)) sheet.getRange(3, i + 1, body.length, 1).setNumberFormat("@");
+  const text = new Set(cfg.textFields);
+  const width = cfg.headerSub.length;
+  const products = sorted.map((row) => {
+    const n = (field) => {
+      const v = Number(row[field]);
+      return Number.isFinite(v) ? v : 0;
+    };
+    return cfg.columns.map((col) => {
+      if (typeof col === "function") return col(row, n, 0);
+      const raw = row[col];
+      if (text.has(col)) return raw == null ? "" : String(raw);
+      const v = Number(raw);
+      return Number.isFinite(v) ? v : raw || "";
+    });
   });
-  sheet.getRange(3, 1, body.length, header.length).setValues(body);
-  return body.length;
+  const body = withSellThroughTotals_(products, width);
+
+  const live = getPlayMdMode_() === "live";
+  const sheetName = live ? cfg.liveSheet : cfg.testSheet;
+  const sheet = spreadsheet.getSheetByName(sheetName) || (live ? null : spreadsheet.insertSheet(sheetName));
+  if (!sheet) throw new Error(`${sheetName} 시트를 찾을 수 없습니다.`);
+
+  // 엑셀 붙여넣기와 같게: 1~2행 머리글, 3행부터 데이터. A~AQ 밖의 열은 건드리지 않음
+  const oldRows = Math.max(sheet.getLastRow() - 2, 0);
+  if (oldRows > 0) sheet.getRange(3, 1, oldRows, width).clearContent();
+  sheet.getRange(1, 1, 2, width).setValues([cfg.headerTop, cfg.headerSub]);
+  // 상품코드·상품명이 숫자/날짜로 바뀌지 않도록 텍스트 서식 지정
+  cfg.columns.forEach((col, i) => {
+    if (typeof col === "string" && text.has(col)) sheet.getRange(3, i + 1, body.length, 1).setNumberFormat("@");
+  });
+  sheet.getRange(3, 1, body.length, width).setValues(body);
+  if (live) clearInventoryCache_();
+  return products.length;
+}
+
+/**
+ * 엑셀 내보내기처럼 복종마다 소계 행, 마지막에 "합계 >>>" 행을 붙임.
+ * 순번(A열)은 소계 행까지 이어서 매기고, 합계 행은 비워 둠.
+ */
+function withSellThroughTotals_(products, width) {
+  const RATE_COLS = [21, 22, 23, 24, 32, 33, 34, 35];
+  const PRICE_COLS = [4, 5, 6];
+  const isSum = (c) => c >= 7 && !RATE_COLS.includes(c);
+  const pct = (a, b) => (b ? (a / b) * 100 : 0);
+
+  const sumRows = (list) => {
+    const out = Array(width).fill("");
+    for (let c = 0; c < width; c += 1) {
+      if (isSum(c)) out[c] = list.reduce((s, r) => s + (Number(r[c]) || 0), 0);
+    }
+    // 기간소진율: 기간판매 수량·금액 ÷ 입고 수량·입고가·현재가·TAG가금액
+    out[21] = pct(out[14], out[7]);
+    out[22] = pct(out[15], out[8]);
+    out[23] = pct(out[15], out[9]);
+    out[24] = pct(out[15], out[10]);
+    // 누계소진율: 누계판매 수량·금액 ÷ 같은 입고 값
+    out[32] = pct(out[25], out[7]);
+    out[33] = pct(out[26], out[8]);
+    out[34] = pct(out[26], out[9]);
+    out[35] = pct(out[26], out[10]);
+    PRICE_COLS.forEach((c) => { out[c] = ""; });
+    return out;
+  };
+
+  const body = [];
+  let seq = 0;
+  let group = [];
+  const flush = () => {
+    if (!group.length) return;
+    const subtotal = sumRows(group);
+    seq += 1;
+    subtotal[0] = seq;
+    body.push(subtotal);
+    group = [];
+  };
+
+  products.forEach((row, i) => {
+    if (group.length && group[0][1] !== row[1]) flush();
+    seq += 1;
+    row[0] = seq;
+    body.push(row);
+    group.push(row);
+    if (i === products.length - 1) flush();
+  });
+
+  const total = sumRows(products);
+  total[0] = "";
+  total[1] = "합계 >>>";
+  body.push(total);
+  return body;
+}
+
+function compareText_(a, b) {
+  const x = String(a || "");
+  const y = String(b || "");
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+function clearInventoryCache_() {
+  try {
+    CacheService.getScriptCache().remove("inventorySummary:v2");
+  } catch (e) {
+    // 캐시는 60초 후 자동 만료
+  }
 }
 
 function playMdPost_(session, path, payload) {
@@ -351,12 +454,13 @@ function toPlayMdMatrix_(rows) {
 }
 
 function writeTeamSheet_(spreadsheet, team, matrix, results) {
-  const sheet = findPlayMdSheet_(spreadsheet, team.sheets);
+  let sheet = findPlayMdSheet_(spreadsheet, team.sheets);
   const result = results.find((r) => r.team === team.name);
   if (!sheet) {
-    result.ok = false;
-    result.error = "대시보드 시트를 찾을 수 없습니다.";
-    return;
+    // 시트가 없으면(예: 영업4팀목표DB) 대시보드가 읽는 이름으로 새로 만들고 머리글을 넣음
+    sheet = spreadsheet.insertSheet(team.sheets[0]);
+    sheet.getRange(1, 1, 1, 17).setValues([PLAYMD.header]);
+    result.created = true;
   }
   // 1행(머리글)은 그대로 두고 2행부터 데이터 기록
   sheet.getRange(2, 1, matrix.length, 17).setValues(matrix);
