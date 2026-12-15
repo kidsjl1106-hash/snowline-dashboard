@@ -1,20 +1,22 @@
 const SHEETS = {
-  cs: "CS DB",
   inventoryTurnover: "제품회전율",
 };
 const SHEET_FETCH_TIMEOUT_MS = 60000;
 const ANNUAL_SAFE_TURNOVER = 1;
+// 제품회전율 시트(2026-12 개편 양식) 열 위치, 0부터 시작. 1~2행 머리글, 3행부터 데이터.
 const INVENTORY_COLUMNS = {
-  salesQuantity: 31,
-  periodStock: 43,
-  periodCostAmount: 46,
+  code: 2, // C 상품코드
+  name: 3, // D 상품명
+  salePrice: 5, // F 현재가
+  salesQuantity: 14, // O 기간판매 수량
+  periodStock: 40, // AO 재고 총재고
+  periodCostAmount: 42, // AQ 재고 총재고원가
 };
 const SALES_MONTH_COLUMNS = [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14];
 const TEAM_SHEETS = [
   { match: "영업1팀", name: "영업1팀", sheet: "영업1팀목표DB" },
   { match: "영업2팀", name: "영업2팀", sheet: "영업2팀목표DB" },
   { match: "영업3팀", name: "영업3팀", sheet: "영업3팀목표DB" },
-  { match: "영업4팀", name: "영업4팀", sheet: "영업4팀목표DB" },
   { match: "해외영업팀", name: "해외영업팀", sheet: "해외영업팀목표DB" },
   { match: "직영점", name: "직영점", sheets: ["직영점매출목표DB", "직영점DB", "직영점 DB"] },
 ];
@@ -27,13 +29,11 @@ const HTML_ENTITIES = {
 };
 const BUILD_INFO = {
   channel: "GitHub Upload",
-  version: "2026.06.22",
+  version: "2026.12.15",
 };
 
 const state = {
   query: "",
-  csCustomerQuery: "",
-  csMonthFilter: "",
   selectedMonth: new Date().getMonth() + 1,
   productSort: "amount-desc",
   modalSort: "amount-desc",
@@ -43,7 +43,6 @@ const state = {
   teams: [],
   products: [],
   inventoryProducts: [],
-  cs: [],
 };
 let dashboardStarted = false;
 
@@ -62,18 +61,8 @@ const els = {
   topProductsBody: document.querySelector("#top-products-body"),
   salesBody: document.querySelector("#sales-body"),
   productsBody: document.querySelector("#products-body"),
-  csBody: document.querySelector("#cs-body"),
-  csEntryForm: document.querySelector("#cs-entry-form"),
-  csEntryMessage: document.querySelector("#cs-entry-message"),
-  csSubmitButton: document.querySelector("#cs-submit-button"),
-  csCustomerSearch: document.querySelector("#cs-customer-search"),
-  csMonthFilter: document.querySelector("#cs-month-filter"),
-  csCustomerClear: document.querySelector("#cs-customer-clear"),
-  csSearchSummary: document.querySelector("#cs-search-summary"),
   inventoryRiskSummary: document.querySelector("#inventory-risk-summary"),
   inventoryRiskBody: document.querySelector("#inventory-risk-body"),
-  channelSummary: document.querySelector("#channel-summary"),
-  channelSalesBody: document.querySelector("#channel-sales-body"),
   reportSummaryGrid: document.querySelector("#report-summary-grid"),
   reportIssueBody: document.querySelector("#report-issue-body"),
   membersSummary: document.querySelector("#members-summary"),
@@ -129,30 +118,6 @@ els.searchInput.addEventListener("input", (event) => {
 
 els.refreshButton.addEventListener("click", loadDashboard);
 els.membersRefresh?.addEventListener("click", loadMembers);
-els.csEntryForm?.addEventListener("submit", handleCsSubmit);
-els.csCustomerSearch?.addEventListener("input", (event) => {
-  state.csCustomerQuery = event.target.value.trim().toLowerCase();
-  render();
-});
-els.csMonthFilter?.addEventListener("change", (event) => {
-  state.csMonthFilter = event.target.value;
-  render();
-});
-els.csCustomerClear?.addEventListener("click", () => {
-  state.csCustomerQuery = "";
-  state.csMonthFilter = "";
-  if (els.csCustomerSearch) els.csCustomerSearch.value = "";
-  if (els.csMonthFilter) els.csMonthFilter.value = "";
-  render();
-});
-els.csEntryForm?.addEventListener("reset", () => {
-  setCsEntryMessage("");
-  setCsEditMode(null);
-  window.setTimeout(() => {
-    setDefaultCsDate();
-    setDefaultCsManager();
-  }, 0);
-});
 els.monthToggle.addEventListener("click", (event) => {
   const button = event.target.closest("[data-month]");
   if (!button) return;
@@ -188,18 +153,6 @@ document.addEventListener("click", (event) => {
   const memberActionButton = event.target.closest("[data-member-action]");
   if (memberActionButton) {
     updateMemberStatus(memberActionButton.dataset.userId, memberActionButton.dataset.memberAction);
-    return;
-  }
-
-  const csEditButton = event.target.closest("[data-cs-edit]");
-  if (csEditButton) {
-    startCsEdit(Number(csEditButton.dataset.csEdit));
-    return;
-  }
-
-  const csDeleteButton = event.target.closest("[data-cs-delete]");
-  if (csDeleteButton) {
-    deleteCs(Number(csDeleteButton.dataset.csDelete));
   }
 });
 
@@ -220,8 +173,6 @@ function startDashboard(user) {
   placeAuthUserBar();
   window.setTimeout(placeAuthUserBar, 500);
   setupAdminView(user);
-  setDefaultCsDate();
-  setDefaultCsManager();
   activateInitialView();
   loadDashboard();
 }
@@ -243,18 +194,10 @@ async function loadDashboard() {
   setStatus("loading", "구글시트 데이터를 불러오는 중입니다.", "연결중");
 
   const errors = [];
-  const [csResult, inventoryResult, teamDetailsResult] = await Promise.all([
-    settle(fetchCsRecords),
+  const [inventoryResult, teamDetailsResult] = await Promise.all([
     settle(fetchInventoryProducts),
     settle(() => fetchTeamDetails(null)),
   ]);
-
-  if (csResult.status === "fulfilled") {
-    state.cs = csResult.value;
-  } else {
-    state.cs = [];
-    errors.push(`${SHEETS.cs}: ${formatLoadError(csResult.reason)}`);
-  }
 
   if (inventoryResult.status === "fulfilled") {
     state.inventoryProducts = inventoryResult.value;
@@ -278,7 +221,7 @@ async function loadDashboard() {
     errors.push(`팀 목표: ${formatLoadError(teamDetailsResult.reason)}`);
   }
 
-  const hasData = state.cs.length || state.inventoryProducts.length || state.teams.length;
+  const hasData = state.inventoryProducts.length || state.teams.length;
   if (hasAuthLoadError(errors) && window.SnowlineAuth?.invalidate) {
     window.SnowlineAuth.invalidate("관리자 승인이 완료된 뒤 다시 로그인해주세요. 이미 승인했다면 로그아웃 후 다시 로그인해주세요.");
     return;
@@ -293,25 +236,6 @@ async function loadDashboard() {
   render();
 }
 
-async function fetchCsRecords() {
-  if (!window.SnowlineAuth?.request) {
-    throw new Error("로그인 세션이 필요합니다.");
-  }
-
-  try {
-    const result = await withTimeout(
-      window.SnowlineAuth.request({ action: "csRecords" }),
-      SHEET_FETCH_TIMEOUT_MS,
-      "CS 상담 데이터 조회 응답이 지연되고 있습니다.",
-    );
-    if (Array.isArray(result.rows)) return result.rows;
-    throw new Error(result.error || "CS 상담 데이터를 불러오지 못했습니다.");
-  } catch (error) {
-    console.warn("CS records API failed, falling back to CSV sheet load.", error);
-    return parseCs(await fetchSheet(SHEETS.cs));
-  }
-}
-
 async function fetchInventoryProducts() {
   if (!window.SnowlineAuth?.request) {
     throw new Error("로그인 세션이 필요합니다.");
@@ -323,8 +247,9 @@ async function fetchInventoryProducts() {
       SHEET_FETCH_TIMEOUT_MS,
       "재고 요약 데이터 조회 응답이 지연되고 있습니다.",
     );
-    if (Array.isArray(result.products)) return result.products;
-    throw new Error(result.error || "재고 요약 데이터를 불러오지 못했습니다.");
+    // 서버가 구 양식 기준이면 빈 목록이 오므로, 이 경우 시트 원본을 직접 읽어 새 양식으로 계산한다.
+    if (Array.isArray(result.products) && result.products.length) return result.products;
+    throw new Error(result.error || "재고 요약 데이터가 비어 있습니다.");
   } catch (error) {
     console.warn("Inventory summary API failed, falling back to CSV sheet load.", error);
     return parseInventoryProducts(await fetchSheet(SHEETS.inventoryTurnover));
@@ -350,7 +275,7 @@ async function fetchDashboardSheets() {
   }
 
   try {
-    const sheetNames = [SHEETS.cs, SHEETS.inventoryTurnover];
+    const sheetNames = [SHEETS.inventoryTurnover];
     const result = await withTimeout(
       window.SnowlineAuth.request({ action: "dashboard", sheetNames }),
       SHEET_FETCH_TIMEOUT_MS,
@@ -652,11 +577,11 @@ function parseInventoryProducts(rows) {
       const stock = toNumber(row[INVENTORY_COLUMNS.periodStock]);
       const amount = toNumber(row[INVENTORY_COLUMNS.periodCostAmount]);
       const turnover = stock ? salesQuantity / stock : 0;
-      const code = String(row[5] || "").trim();
+      const code = String(row[INVENTORY_COLUMNS.code] || "").trim();
       return {
         code,
-        name: row[6],
-        salePrice: toNumber(row[8]),
+        name: row[INVENTORY_COLUMNS.name],
+        salePrice: toNumber(row[INVENTORY_COLUMNS.salePrice]),
         stock,
         amount,
         status: getTurnoverStatus(turnover),
@@ -681,42 +606,20 @@ function isExcludedInventoryProductName(name) {
   return String(name || "").includes("이지캠핑");
 }
 
-function parseCs(rows) {
-  return rows
-    .map((row, index) => ({
-      rowNumber: index + 1,
-      date: row[0],
-      channel: row[1],
-      customer: row[2],
-      category: row[3],
-      code: row[4],
-      product: row[5],
-      content: row[8],
-      totalCost: toNumber(row[14]),
-      manager: row[15],
-    }))
-    .filter((row) => row.rowNumber >= 4 && (row.date || row.product || row.content));
-}
-
 function render() {
   const products = filterRows(state.products, ["code", "name"]);
   const teams = filterRows(state.teams, ["team"]);
-  const cs = filterCsRows(filterRows(state.cs, ["customer", "category", "code", "product", "content", "manager"]));
 
   renderKpis();
   renderMonthToggle();
-  renderCsMonthFilter();
   renderTeamBars(teams);
   renderAchievementTables(teams);
   renderInventory();
   renderProducts(els.topProductsBody, products.slice(0, 10));
   renderProducts(els.productsBody, products);
   renderSales(teams);
-  renderCs(cs);
-  renderCsSearchSummary(cs);
   renderInventoryRisk();
-  renderChannelSales();
-  renderReports(teams, cs);
+  renderReports(teams);
 }
 
 function renderMonthToggle() {
@@ -834,249 +737,6 @@ function renderProducts(target, products) {
     .join("");
 }
 
-function renderCs(rows) {
-  if (!rows.length) return renderTableEmpty(els.csBody, 9, "CS 상담 데이터가 없습니다.");
-  els.csBody.innerHTML = rows
-    .map((row) => `<tr>
-      <td>${escapeHtml(row.date)}</td>
-      <td>${escapeHtml(row.channel)}</td>
-      <td>${escapeHtml(row.customer)}</td>
-      <td>${escapeHtml(row.category)}</td>
-      <td class="product-name">${escapeHtml(row.product)}</td>
-      <td class="cs-content">${escapeHtml(row.content)}</td>
-      <td>${formatWon(row.totalCost)}</td>
-      <td>${escapeHtml(row.manager)}</td>
-      <td class="table-actions">
-        <button class="secondary-button compact-button" type="button" data-cs-edit="${row.rowNumber}">수정</button>
-        <button class="danger-button compact-button" type="button" data-cs-delete="${row.rowNumber}">삭제</button>
-      </td>
-    </tr>`)
-    .join("");
-}
-
-function filterCsRows(rows) {
-  let filtered = rows;
-  if (state.csMonthFilter) {
-    filtered = filtered.filter((row) => getCsMonthKey(row.date) === state.csMonthFilter);
-  }
-  if (state.csCustomerQuery) {
-    filtered = filtered.filter((row) => String(row.customer || "").toLowerCase().includes(state.csCustomerQuery));
-  }
-  return filtered;
-}
-
-function renderCsSearchSummary(rows) {
-  if (!els.csSearchSummary) return;
-  const customer = els.csCustomerSearch?.value?.trim();
-  const monthLabel = state.csMonthFilter ? formatCsMonthLabel(state.csMonthFilter) : "";
-  const prefix = [monthLabel, customer].filter(Boolean).join(" · ");
-  els.csSearchSummary.textContent = `${prefix || "전체"} 상담내역 ${formatNumber(rows.length)}건`;
-}
-
-function renderCsMonthFilter() {
-  if (!els.csMonthFilter) return;
-  const months = [...new Set(state.cs.map((row) => getCsMonthKey(row.date)).filter(Boolean))].sort().reverse();
-  if (state.csMonthFilter && !months.includes(state.csMonthFilter)) {
-    state.csMonthFilter = "";
-  }
-
-  const options = [
-    `<option value="">전체 월</option>`,
-    ...months.map(
-      (month) =>
-        `<option value="${escapeAttribute(month)}"${month === state.csMonthFilter ? " selected" : ""}>${escapeHtml(formatCsMonthLabel(month))}</option>`,
-    ),
-  ];
-  els.csMonthFilter.innerHTML = options.join("");
-}
-
-function getCsMonthKey(value) {
-  const raw = String(value || "").trim();
-  if (!raw) return "";
-
-  const textMatch = raw.match(/(\d{4})\D+(\d{1,2})/);
-  if (textMatch) return `${textMatch[1]}-${String(Number(textMatch[2])).padStart(2, "0")}`;
-
-  const date = new Date(raw);
-  if (Number.isNaN(date.getTime())) return "";
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-}
-
-function formatCsMonthLabel(monthKey) {
-  const [year, month] = String(monthKey || "").split("-");
-  if (!year || !month) return monthKey || "";
-  return `${year}년 ${Number(month)}월`;
-}
-
-async function deleteCs(rowNumber) {
-  const row = state.cs.find((item) => item.rowNumber === rowNumber);
-  if (!row) {
-    setCsEntryMessage("삭제할 CS 상담을 찾을 수 없습니다. 새로고침 후 다시 시도해주세요.", "error");
-    return;
-  }
-
-  const subject = row.customer || row.product || row.content || "선택한 상담";
-  if (!window.confirm(`"${subject}" 상담내역을 삭제할까요? 삭제 후에는 화면에서 복구할 수 없습니다.`)) return;
-
-  setCsEntryMessage("CS 상담을 삭제하는 중입니다.");
-  try {
-    await window.SnowlineAuth.request({ action: "deleteCs", rowNumber });
-    if (els.csEntryForm?.elements?.rowNumber?.value === String(rowNumber)) {
-      els.csEntryForm.reset();
-      setCsEditMode(null);
-      setDefaultCsDate();
-      setDefaultCsManager();
-    }
-    await loadDashboard();
-    setCsEntryMessage("CS 상담이 삭제되었습니다.", "ready");
-  } catch (error) {
-    setCsEntryMessage(error.message || "CS 상담을 삭제하지 못했습니다.", "error");
-  }
-}
-
-async function handleCsSubmit(event) {
-  event.preventDefault();
-  if (!els.csEntryForm) return;
-
-  const form = new FormData(els.csEntryForm);
-  const rawDate = form.get("date");
-  const entry = {
-    rowNumber: Number(form.get("rowNumber")) || 0,
-    date: rawDate ? normalizeCsDate(rawDate) : "",
-    channel: form.get("channel"),
-    customer: form.get("customer"),
-    category: form.get("category"),
-    code: form.get("code"),
-    product: form.get("product"),
-    content: form.get("content"),
-    totalCost: form.get("totalCost"),
-    manager: getCurrentAccountName(),
-  };
-
-  if (!String(entry.channel || "").trim()) {
-    setCsEntryMessage("채널을 입력해주세요.", "error");
-    return;
-  }
-  if (!String(entry.content || "").trim()) {
-    setCsEntryMessage("상담내용을 입력해주세요.", "error");
-    return;
-  }
-
-  const registeredCustomer = String(entry.customer || "").trim();
-  const isEdit = Boolean(entry.rowNumber);
-
-  setCsEntryMessage(isEdit ? "CS 상담을 수정하는 중입니다." : "CS 상담을 등록하는 중입니다.");
-  try {
-    await window.SnowlineAuth.request({ action: isEdit ? "updateCs" : "addCs", entry });
-    els.csEntryForm.reset();
-    setCsEditMode(null);
-    setDefaultCsDate();
-    if (registeredCustomer) {
-      state.csCustomerQuery = registeredCustomer.toLowerCase();
-      if (els.csCustomerSearch) els.csCustomerSearch.value = registeredCustomer;
-      state.query = "";
-      if (els.searchInput) els.searchInput.value = "";
-    } else {
-      state.csCustomerQuery = "";
-      if (els.csCustomerSearch) els.csCustomerSearch.value = "";
-      state.query = "";
-      if (els.searchInput) els.searchInput.value = "";
-    }
-    await loadDashboard();
-    if (registeredCustomer) {
-      setCsEntryMessage(`CS 상담이 ${isEdit ? "수정" : "등록"}되었습니다. "${registeredCustomer}" 고객명으로 조회했습니다.`, "ready");
-    } else {
-      setCsEntryMessage(`CS 상담이 ${isEdit ? "수정" : "등록"}되었습니다.`, "ready");
-    }
-  } catch (error) {
-    setCsEntryMessage(error.message || `CS 상담을 ${isEdit ? "수정" : "등록"}하지 못했습니다.`, "error");
-  }
-}
-
-function startCsEdit(rowNumber) {
-  if (!els.csEntryForm || !rowNumber) return;
-  const row = state.cs.find((item) => item.rowNumber === rowNumber);
-  if (!row) {
-    setCsEntryMessage("수정할 CS 상담을 찾을 수 없습니다. 새로고침 후 다시 시도해주세요.", "error");
-    return;
-  }
-
-  const form = els.csEntryForm.elements;
-  form.rowNumber.value = row.rowNumber;
-  form.date.value = toDateTimeLocalValue(row.date);
-  form.channel.value = row.channel || "";
-  form.customer.value = row.customer || "";
-  form.category.value = row.category || "";
-  form.code.value = row.code || "";
-  form.product.value = row.product || "";
-  form.content.value = row.content || "";
-  form.totalCost.value = row.totalCost ? String(row.totalCost) : "";
-  form.manager.value = getCurrentAccountName();
-  setCsEditMode(row.rowNumber);
-  setCsEntryMessage("CS 상담 내용을 수정한 뒤 CS 수정 버튼을 눌러주세요.", "ready");
-  els.csEntryForm.scrollIntoView({ behavior: "smooth", block: "start" });
-}
-
-function setCsEditMode(rowNumber) {
-  if (els.csEntryForm?.elements?.rowNumber) {
-    els.csEntryForm.elements.rowNumber.value = rowNumber || "";
-  }
-  if (els.csSubmitButton) {
-    els.csSubmitButton.textContent = rowNumber ? "CS 수정" : "CS 등록";
-  }
-}
-
-function setDefaultCsDate() {
-  const dateInput = els.csEntryForm?.elements?.date;
-  if (!dateInput || dateInput.value) return;
-
-  const now = new Date();
-  now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
-  dateInput.value = now.toISOString().slice(0, 16);
-}
-
-function setDefaultCsManager() {
-  const managerInput = els.csEntryForm?.elements?.manager;
-  if (!managerInput) return;
-  managerInput.value = getCurrentAccountName();
-}
-
-function getCurrentAccountName() {
-  const user = window.SnowlineAuth?.getSession?.()?.user;
-  return user?.displayName || user?.userId || "";
-}
-
-function normalizeCsDate(value) {
-  const raw = String(value || "").trim();
-  if (!raw) return new Date().toLocaleString("ko-KR");
-  const date = new Date(raw);
-  if (Number.isNaN(date.getTime())) return raw;
-  return date.toLocaleString("ko-KR");
-}
-
-function toDateTimeLocalValue(value) {
-  const raw = String(value || "").trim();
-  if (!raw) return "";
-
-  const normalized = raw
-    .replace(/\.\s*/g, "-")
-    .replace(/-\s*(오전|AM)\s*/i, " ")
-    .replace(/-\s*(오후|PM)\s*/i, " PM ")
-    .replace(/\s*(오전|AM)\s*/i, " ")
-    .replace(/\s*(오후|PM)\s*/i, " PM ");
-  const date = new Date(normalized);
-  if (Number.isNaN(date.getTime())) return "";
-
-  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
-  return date.toISOString().slice(0, 16);
-}
-
-function setCsEntryMessage(message, type = "") {
-  if (!els.csEntryMessage) return;
-  els.csEntryMessage.textContent = message;
-  els.csEntryMessage.className = `form-status ${type}`.trim();
-}
-
 function renderInventoryRisk() {
   if (!els.inventoryRiskBody) return;
   const products = getInventoryRiskProducts();
@@ -1102,31 +762,7 @@ function renderInventoryRisk() {
     .join("");
 }
 
-function renderChannelSales() {
-  if (!els.channelSalesBody) return;
-  const channels = buildChannelOperations();
-  els.channelSummary.textContent = channels.length
-    ? `CS DB 기준 ${formatNumber(channels.length)}개 채널`
-    : "채널 데이터 없음";
-
-  if (!channels.length) {
-    renderTableEmpty(els.channelSalesBody, 6, "CS DB 채널 데이터가 없습니다.");
-    return;
-  }
-
-  els.channelSalesBody.innerHTML = channels
-    .map((channel) => `<tr>
-      <td>${escapeHtml(channel.channel)}</td>
-      <td>${formatNumber(channel.count)}건</td>
-      <td>${formatWon(channel.cost)}</td>
-      <td>${formatPercent(channel.share)}</td>
-      <td class="product-name">${escapeHtml(channel.topProduct)}</td>
-      <td>${escapeHtml(channel.note)}</td>
-    </tr>`)
-    .join("");
-}
-
-function renderReports(teams, cs) {
+function renderReports(teams) {
   if (!els.reportSummaryGrid || !els.reportIssueBody) return;
   const total = teams.find((team) => team.team === "통합합계") || {};
   const riskProducts = getInventoryRiskProducts();
@@ -1134,7 +770,6 @@ function renderReports(teams, cs) {
     { label: "매출 목표", value: formatWon(total.target || 0), sub: `달성률 ${formatPercent(total.rate || 0)}` },
     { label: "현재 실적", value: formatWon(total.actual || 0), sub: `월간 ${formatPercent(total.monthlyRate || 0)}` },
     { label: "재고 위험", value: `${formatNumber(riskProducts.length)}개`, sub: `위험/처분/관심 품목` },
-    { label: "CS 접수", value: `${formatNumber(cs.length)}건`, sub: "상담 DB 기준" },
   ];
 
   els.reportSummaryGrid.innerHTML = cards
@@ -1145,7 +780,7 @@ function renderReports(teams, cs) {
     </div>`)
     .join("");
 
-  const issues = buildActionItems(teams, cs);
+  const issues = buildActionItems(teams);
   if (!issues.length) {
     renderTableEmpty(els.reportIssueBody, 5, "주요 이슈가 없습니다.");
     return;
@@ -1153,7 +788,7 @@ function renderReports(teams, cs) {
   els.reportIssueBody.innerHTML = issues.slice(0, 12).map((item) => renderActionRow(item)).join("");
 }
 
-function buildActionItems(teams, cs) {
+function buildActionItems(teams) {
   const actions = [];
   teams
     .filter((team) => team.team !== "통합합계" && team.monthlyRate < 0.7)
@@ -1177,53 +812,7 @@ function buildActionItems(teams, cs) {
     });
   });
 
-  buildCsIssueItems(cs).forEach((issue) => actions.push(issue));
   return actions.sort((a, b) => getPriorityRank(a.priority) - getPriorityRank(b.priority));
-}
-
-function buildCsIssueItems(cs) {
-  const counts = cs.reduce((acc, row) => {
-    const key = row.product || row.category;
-    if (!key) return acc;
-    acc[key] = (acc[key] || 0) + 1;
-    return acc;
-  }, {});
-
-  return Object.entries(counts)
-    .filter(([, count]) => count >= 2)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 6)
-    .map(([name, count]) => ({
-      type: "CS",
-      item: name,
-      basis: `상담 ${formatNumber(count)}건`,
-      priority: count >= 5 ? "높음" : "보통",
-      status: "확인",
-    }));
-}
-
-function buildChannelOperations() {
-  const totalCount = state.cs.length;
-  const groups = state.cs.reduce((acc, row) => {
-    const channel = row.channel || "미지정";
-    if (!acc[channel]) acc[channel] = { channel, count: 0, cost: 0, products: {} };
-    acc[channel].count += 1;
-    acc[channel].cost += row.totalCost || 0;
-    if (row.product) acc[channel].products[row.product] = (acc[channel].products[row.product] || 0) + 1;
-    return acc;
-  }, {});
-
-  return Object.values(groups)
-    .map((group) => {
-      const topProduct = Object.entries(group.products).sort((a, b) => b[1] - a[1])[0]?.[0] || "-";
-      return {
-        ...group,
-        share: totalCount ? group.count / totalCount : 0,
-        topProduct,
-        note: "CS DB 접수채널 기준",
-      };
-    })
-    .sort((a, b) => b.count - a.count || b.cost - a.cost);
 }
 
 function renderActionRow(item) {

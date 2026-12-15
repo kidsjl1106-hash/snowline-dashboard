@@ -6,13 +6,11 @@ const CONFIG = {
   dashboardUrl: "https://kidsjl1106-hash.github.io/snowline-dashboard/",
   sessionHours: 8,
   allowedSheets: [
-    "CS DB",
     "제품회전율",
     "패밀리세일DB원본",
     "영업1팀목표DB",
     "영업2팀목표DB",
     "영업3팀목표DB",
-    "영업4팀목표DB",
     "해외영업팀목표DB",
     "직영점매출목표DB",
     "직영점DB",
@@ -40,14 +38,15 @@ const SALES_SHEETS = [
   { match: "영업1팀", name: "영업1팀", sheets: ["영업1팀목표DB"] },
   { match: "영업2팀", name: "영업2팀", sheets: ["영업2팀목표DB"] },
   { match: "영업3팀", name: "영업3팀", sheets: ["영업3팀목표DB"] },
-  { match: "영업4팀", name: "영업4팀", sheets: ["영업4팀목표DB"] },
   { match: "해외영업팀", name: "해외영업팀", sheets: ["해외영업팀목표DB"] },
   { match: "직영점", name: "직영점", sheets: ["직영점매출목표DB", "직영점DB", "직영점 DB"], fallbackKeyword: "직영" },
 ];
+// 제품회전율 시트(2026-12 개편 양식) 열 위치, 0부터 시작. 1~2행 머리글, 3행부터 데이터.
 const INVENTORY_COLUMNS = {
-  salesQuantity: 31,
-  periodStock: 43,
-  periodCostAmount: 46,
+  code: 2, // C 상품코드 (이어서 D 상품명, E TAG가, F 현재가)
+  salesQuantity: 14, // O 기간판매 수량
+  periodStock: 40, // AO 재고 총재고
+  periodCostAmount: 42, // AQ 재고 총재고원가
 };
 const SALES_MONTH_COLUMNS = [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14];
 
@@ -89,10 +88,6 @@ function handleAction_(payload) {
   if (action === "sheet") return sheet_(payload);
   if (action === "salesSummary") return salesSummary_(payload);
   if (action === "inventorySummary") return inventorySummary_(payload);
-  if (action === "csRecords") return csRecords_(payload);
-  if (action === "addCs") return addCs_(payload);
-  if (action === "updateCs") return updateCs_(payload);
-  if (action === "deleteCs") return deleteCs_(payload);
   if (action === "listPending") return listPending_(payload);
   if (action === "listUsers") return listUsers_(payload);
   if (action === "setUserStatus") return setUserStatus_(payload);
@@ -218,7 +213,7 @@ function buildSpreadsheetAccessMessage_(error) {
 
 function salesSummary_(payload) {
   requireUser_(payload.token);
-  const cached = getCacheJson_("salesSummary:v2");
+  const cached = getCacheJson_("salesSummary:v3");
   if (cached) return cached;
 
   const spreadsheet = SpreadsheetApp.openById(CONFIG.spreadsheetId);
@@ -247,7 +242,7 @@ function salesSummary_(payload) {
   });
 
   const result = { ok: true, teams, errors };
-  setCacheJson_("salesSummary:v2", result, 60);
+  setCacheJson_("salesSummary:v3", result, 60);
   return result;
 }
 
@@ -293,7 +288,7 @@ function buildSalesSummary_(rows) {
 
 function inventorySummary_(payload) {
   requireUser_(payload.token);
-  const cached = getCacheJson_("inventorySummary:v2");
+  const cached = getCacheJson_("inventorySummary:v3");
   if (cached) return cached;
 
   const sheet = SpreadsheetApp.openById(CONFIG.spreadsheetId).getSheetByName("제품회전율");
@@ -303,7 +298,7 @@ function inventorySummary_(payload) {
   if (lastRow <= 2) return { ok: true, products: [] };
 
   const rowCount = lastRow - 2;
-  const productInfo = sheet.getRange(3, 6, rowCount, 4).getDisplayValues();
+  const productInfo = sheet.getRange(3, INVENTORY_COLUMNS.code + 1, rowCount, 4).getDisplayValues();
   const salesQuantities = sheet.getRange(3, INVENTORY_COLUMNS.salesQuantity + 1, rowCount, 1).getDisplayValues();
   const stocks = sheet.getRange(3, INVENTORY_COLUMNS.periodStock + 1, rowCount, 1).getDisplayValues();
   const amounts = sheet.getRange(3, INVENTORY_COLUMNS.periodCostAmount + 1, rowCount, 1).getDisplayValues();
@@ -318,7 +313,7 @@ function inventorySummary_(payload) {
     );
 
   const result = { ok: true, products, updatedAt: new Date().toISOString() };
-  setCacheJson_("inventorySummary:v2", result, 60);
+  setCacheJson_("inventorySummary:v3", result, 60);
   return result;
 }
 
@@ -355,124 +350,6 @@ function isSnowlineProductCode_(code) {
 
 function isExcludedInventoryProductName_(name) {
   return String(name || "").includes("이지캠핑");
-}
-
-function csRecords_(payload) {
-  requireUser_(payload.token);
-  const cached = getCacheJson_("csRecords:v1");
-  if (cached) return cached;
-
-  const sheet = csSheet_();
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 4) return { ok: true, rows: [] };
-
-  const values = sheet.getRange(1, 1, lastRow, Math.max(sheet.getLastColumn(), 16)).getDisplayValues();
-  const rows = values
-    .map((row, index) => ({
-      rowNumber: index + 1,
-      date: row[0],
-      channel: row[1],
-      customer: row[2],
-      category: row[3],
-      code: row[4],
-      product: row[5],
-      content: row[8],
-      totalCost: parseNumber_(row[14]),
-      manager: row[15],
-    }))
-    .filter((row) => row.rowNumber >= 4 && (row.date || row.product || row.content));
-
-  const result = { ok: true, rows, updatedAt: new Date().toISOString() };
-  setCacheJson_("csRecords:v1", result, 30);
-  return result;
-}
-
-function addCs_(payload) {
-  const user = requireUser_(payload.token);
-  const entry = payload.entry || {};
-  const sheet = csSheet_();
-  const row = buildCsRow_(entry, user);
-
-  sheet.appendRow(row);
-  removeCache_(["csRecords:v1"]);
-  audit_("cs_add", user.userId, `${row[1]} / ${row[5] || row[2] || "no_subject"}`);
-  return { ok: true, rowNumber: sheet.getLastRow() };
-}
-
-function updateCs_(payload) {
-  const user = requireUser_(payload.token);
-  const entry = payload.entry || {};
-  const rowNumber = Number(entry.rowNumber || 0);
-
-  if (!Number.isInteger(rowNumber) || rowNumber < 4) throw new Error("수정할 CS 상담을 찾을 수 없습니다.");
-
-  const sheet = csSheet_();
-  const lastRow = sheet.getLastRow();
-  if (rowNumber > lastRow) throw new Error("수정할 CS 상담을 찾을 수 없습니다.");
-
-  const currentRow = sheet.getRange(rowNumber, 1, 1, Math.max(sheet.getLastColumn(), 16)).getDisplayValues()[0];
-  assertCanModifyCs_(user, currentRow, "수정");
-  const row = buildCsRow_(entry, user, currentRow[0], currentRow);
-  sheet.getRange(rowNumber, 1, 1, row.length).setValues([row]);
-  removeCache_(["csRecords:v1"]);
-  audit_("cs_update", user.userId, `${rowNumber} / ${row[1]} / ${row[5] || row[2] || "no_subject"}`);
-  return { ok: true, rowNumber };
-}
-
-function deleteCs_(payload) {
-  const user = requireUser_(payload.token);
-  const rowNumber = Number(payload.rowNumber || 0);
-
-  if (!Number.isInteger(rowNumber) || rowNumber < 4) throw new Error("삭제할 CS 상담을 찾을 수 없습니다.");
-
-  const sheet = csSheet_();
-  const lastRow = sheet.getLastRow();
-  if (rowNumber > lastRow) throw new Error("삭제할 CS 상담을 찾을 수 없습니다.");
-
-  const currentRow = sheet.getRange(rowNumber, 1, 1, Math.max(sheet.getLastColumn(), 16)).getDisplayValues()[0];
-  assertCanModifyCs_(user, currentRow, "삭제");
-  sheet.deleteRow(rowNumber);
-  removeCache_(["csRecords:v1"]);
-  audit_("cs_delete", user.userId, `${rowNumber} / ${cleanText_(currentRow[1])} / ${cleanText_(currentRow[5]) || cleanText_(currentRow[2]) || "no_subject"}`);
-  return { ok: true, rowNumber };
-}
-
-function assertCanModifyCs_(user, row, actionLabel) {
-  if (user.role === "admin" || user.userId === CONFIG.adminUserId) return;
-  const manager = cleanText_(row[15]);
-  const userNames = [user.userId, user.displayName].map((value) => cleanText_(value)).filter(Boolean);
-  if (manager && userNames.includes(manager)) return;
-  throw new Error(`본인이 등록한 상담 또는 관리자만 ${actionLabel || "변경"}할 수 있습니다.`);
-}
-
-function csSheet_() {
-  const sheet = SpreadsheetApp.openById(CONFIG.spreadsheetId).getSheetByName("CS DB");
-  if (!sheet) throw new Error("CS DB 시트를 찾을 수 없습니다.");
-  return sheet;
-}
-
-function buildCsRow_(entry, user, fallbackDate, currentRow) {
-  const channel = cleanText_(entry.channel);
-  const content = cleanText_(entry.content);
-
-  if (!channel) throw new Error("채널을 입력해주세요.");
-  if (!content) throw new Error("상담내용을 입력해주세요.");
-
-  const manager = user.displayName || user.userId;
-  const row = Array.from({ length: 16 }, (_, index) => currentRow?.[index] || "");
-  row[0] = cleanText_(entry.date) || fallbackDate || Utilities.formatDate(new Date(), "Asia/Seoul", "yyyy. M. d. a h:mm:ss");
-  row[1] = channel;
-  row[2] = cleanText_(entry.customer);
-  row[3] = cleanText_(entry.category);
-  row[4] = cleanText_(entry.code);
-  row[5] = cleanText_(entry.product);
-  row[8] = content;
-  row[14] = parseNumber_(entry.totalCost);
-  row[15] = manager;
-  [0, 1, 2, 3, 4, 5, 8, 15].forEach((index) => {
-    row[index] = sheetSafe_(row[index]);
-  });
-  return row;
 }
 
 function listPending_(payload) {

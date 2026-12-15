@@ -66,7 +66,7 @@ function Test-UnauthorizedApiBlock {
   Write-Host "Checking unauthorized API block"
   $response = Invoke-AuthApi -Payload @{
     action = "sheet"
-    sheetName = "CS DB"
+    sheetName = "제품회전율"
     token = "invalid-token"
   }
 
@@ -86,12 +86,6 @@ function Test-OptionalAuthenticatedDataLoad {
     password = $env:SNOWLINE_HEALTH_PASSWORD
   }
   Assert-Health ([bool]$login.ok -and [bool]$login.token) "Health user login failed."
-
-  $csRecords = Invoke-AuthApi -Payload @{
-    action = "csRecords"
-    token = $login.token
-  }
-  Assert-Health ([bool]$csRecords.ok -and $null -ne $csRecords.rows) "CS records API failed."
 
   $inventory = Invoke-AuthApi -Payload @{
     action = "inventorySummary"
