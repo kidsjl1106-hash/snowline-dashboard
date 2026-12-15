@@ -464,6 +464,8 @@ function playMdPost_(session, path, payload) {
       "Xmd-Session": session.xmdSession,
       "XMD-LogRocket-SessionURL": "",
       Accept: "application/json, text/plain, */*",
+      // PlayMD 서버가 Referer 헤더가 없으면 500 오류(Undefined index: HTTP_REFERER)를 낸다
+      Referer: PLAYMD.baseUrl + "/",
     },
     muteHttpExceptions: true,
   });
@@ -561,10 +563,22 @@ function storeCookies_(jar, response) {
   const headers = response.getAllHeaders();
   let setCookie = headers["Set-Cookie"] || headers["set-cookie"] || [];
   if (!Array.isArray(setCookie)) setCookie = [setCookie];
+  // PlayMD는 같은 이름으로 "domain=.xmd.co.kr" 실제 쿠키와 domain 없는 삭제용 쿠키(Max-Age=0)를 함께 보낸다.
+  // 브라우저처럼 domain 없는 삭제용 쿠키는 무시하고, domain 쿠키의 삭제만 반영한다.
   setCookie.forEach((line) => {
-    const pair = String(line).split(";")[0];
+    const parts = String(line).split(";");
+    const pair = parts[0];
     const eq = pair.indexOf("=");
-    if (eq > 0) jar[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+    if (eq <= 0) return;
+    const name = pair.slice(0, eq).trim();
+    const attrs = parts.slice(1).map((p) => p.trim().toLowerCase());
+    const expired = attrs.some((a) => a === "max-age=0" || /^max-age=-/.test(a));
+    const hasDomain = attrs.some((a) => a.indexOf("domain=") === 0);
+    if (expired) {
+      if (hasDomain) delete jar[name];
+      return;
+    }
+    jar[name] = pair.slice(eq + 1).trim();
   });
 }
 
