@@ -29,7 +29,7 @@ const HTML_ENTITIES = {
 };
 const BUILD_INFO = {
   channel: "GitHub Upload",
-  version: "2026.12.15",
+  version: "2026.12.15b",
 };
 
 const state = {
@@ -60,6 +60,9 @@ const els = {
   inventoryGrid: document.querySelector("#inventory-grid"),
   topProductsBody: document.querySelector("#top-products-body"),
   salesBody: document.querySelector("#sales-body"),
+  profitAnnualBody: document.querySelector("#profit-annual-body"),
+  profitMonthlyBody: document.querySelector("#profit-monthly-body"),
+  profitMonthlyTitle: document.querySelector("#profit-monthly-title"),
   productsBody: document.querySelector("#products-body"),
   inventoryRiskSummary: document.querySelector("#inventory-risk-summary"),
   inventoryRiskBody: document.querySelector("#inventory-risk-body"),
@@ -395,26 +398,39 @@ function parseInventory(products = []) {
   ];
 }
 
+// 팀 목표DB 양식: 1행 머리글, 2행 전년도실적, 3행 매출목표, 4행 매출실적, 5행 달성율,
+// 6행 판매원가, 7행 판매이익, 8행 판매이익율, 9행 전년대비달성율, 10행 수금실적.
+const TEAM_ROWS = { previous: 1, target: 2, actual: 3, cost: 5, profit: 6, collection: 9 };
+
 function parseTeamDetail(rows) {
   const annualColumn = 16;
+  const read = (rowKey, column) => toNumber(rows[TEAM_ROWS[rowKey]]?.[column]);
   const months = SALES_MONTH_COLUMNS.map((column, index) => {
-    const target = toNumber(rows[2]?.[column]);
-    const actual = toNumber(rows[3]?.[column]);
+    const target = read("target", column);
+    const actual = read("actual", column);
     return {
       month: index + 1,
       target,
       actual,
       rate: target ? actual / target : 0,
+      previous: read("previous", column),
+      cost: read("cost", column),
+      profit: read("profit", column),
+      collection: read("collection", column),
     };
   });
-  const annualTarget = toNumber(rows[2]?.[annualColumn]);
-  const annualActual = toNumber(rows[3]?.[annualColumn]);
+  const annualTarget = read("target", annualColumn);
+  const annualActual = read("actual", annualColumn);
 
   return {
     months,
     annualTarget,
     annualActual,
     annualRate: annualTarget ? annualActual / annualTarget : 0,
+    annualPrevious: read("previous", annualColumn),
+    annualCost: read("cost", annualColumn),
+    annualProfit: read("profit", annualColumn),
+    annualCollection: read("collection", annualColumn),
   };
 }
 
@@ -463,7 +479,10 @@ async function fetchSalesSummary() {
       SHEET_FETCH_TIMEOUT_MS,
       "매출 요약 조회 응답이 지연되고 있습니다.",
     );
-    const details = (result.teams || []).reduce((acc, team) => {
+    const summaryTeams = (result.teams || []).filter((team) => TEAM_SHEETS.some((item) => item.match === team.match));
+    // 손익 항목이 없는 구버전 서버 응답이면 팀 시트를 직접 읽는 경로로 넘긴다.
+    if (!summaryTeams.length || summaryTeams.some((team) => team.annualProfit === undefined)) return null;
+    const details = summaryTeams.reduce((acc, team) => {
       acc[team.match] = {
         name: team.name,
         sheetName: team.sheetName,
@@ -471,6 +490,10 @@ async function fetchSalesSummary() {
         annualTarget: toNumber(team.annualTarget),
         annualActual: toNumber(team.annualActual),
         annualRate: toNumber(team.annualRate),
+        annualPrevious: toNumber(team.annualPrevious),
+        annualCost: toNumber(team.annualCost),
+        annualProfit: toNumber(team.annualProfit),
+        annualCollection: toNumber(team.annualCollection),
         updatedAt: team.updatedAt,
       };
       return acc;
@@ -516,12 +539,31 @@ function buildTeamsFromDetails(teamDetails = {}) {
       monthlyRate: month.rate,
       monthlyTarget: month.target,
       monthlyActual: month.actual,
+      annualPrevious: detail.annualPrevious || 0,
+      annualCost: detail.annualCost || 0,
+      annualProfit: detail.annualProfit || 0,
+      annualCollection: detail.annualCollection || 0,
+      monthlyPrevious: month.previous || 0,
+      monthlyCost: month.cost || 0,
+      monthlyProfit: month.profit || 0,
+      monthlyCollection: month.collection || 0,
       updatedAt: detail.updatedAt,
     };
   }).filter(Boolean);
 
   return teams.concat(buildTeamTotal(teams));
 }
+
+const PROFIT_FIELDS = [
+  "annualPrevious",
+  "annualCost",
+  "annualProfit",
+  "annualCollection",
+  "monthlyPrevious",
+  "monthlyCost",
+  "monthlyProfit",
+  "monthlyCollection",
+];
 
 function buildTeamTotal(teams) {
   const total = teams.reduce(
@@ -532,6 +574,9 @@ function buildTeamTotal(teams) {
       acc.annualActual += team.annualActual || 0;
       acc.monthlyTarget += team.monthlyTarget || 0;
       acc.monthlyActual += team.monthlyActual || 0;
+      PROFIT_FIELDS.forEach((field) => {
+        acc[field] += team[field] || 0;
+      });
       return acc;
     },
     {
@@ -542,6 +587,7 @@ function buildTeamTotal(teams) {
       annualActual: 0,
       monthlyTarget: 0,
       monthlyActual: 0,
+      ...Object.fromEntries(PROFIT_FIELDS.map((field) => [field, 0])),
     },
   );
 
@@ -618,6 +664,7 @@ function render() {
   renderProducts(els.topProductsBody, products.slice(0, 10));
   renderProducts(els.productsBody, products);
   renderSales(teams);
+  renderProfit(teams);
   renderInventoryRisk();
   renderReports(teams);
 }
@@ -720,6 +767,38 @@ function renderSales(teams) {
       <td>${formatPercent(team.rate)}</td>
       <td class="progress-cell"><progress class="mini-progress" value="${clampPercent(team.rate)}" max="100" aria-label="${escapeAttribute(`${team.team} 달성률 ${formatPercent(team.rate)}`)}">${formatPercent(team.rate)}</progress></td>
     </tr>`)
+    .join("");
+}
+
+function renderProfit(teams) {
+  if (!els.profitAnnualBody || !els.profitMonthlyBody) return;
+  if (els.profitMonthlyTitle) els.profitMonthlyTitle.textContent = `${state.selectedMonth}월 손익·수금`;
+  renderProfitTable(els.profitAnnualBody, teams, "annual");
+  renderProfitTable(els.profitMonthlyBody, teams, "monthly");
+}
+
+function renderProfitTable(target, teams, period) {
+  if (!teams.length) return renderTableEmpty(target, 8, "팀별 손익 데이터가 없습니다.");
+
+  target.innerHTML = teams
+    .map((team) => {
+      const actual = period === "monthly" ? team.monthlyActual : team.annualActual;
+      const previous = team[`${period}Previous`] || 0;
+      const cost = team[`${period}Cost`] || 0;
+      const profit = team[`${period}Profit`] || 0;
+      const collection = team[`${period}Collection`] || 0;
+      const lossClass = profit < 0 ? "amount-negative" : "";
+      return `<tr>
+        <td>${escapeHtml(team.team)}</td>
+        <td>${formatWon(previous)}</td>
+        <td>${formatWon(actual)}</td>
+        <td>${previous ? formatPercent(actual / previous) : "-"}</td>
+        <td>${formatWon(cost)}</td>
+        <td class="${lossClass}">${formatWon(profit)}</td>
+        <td class="${lossClass}">${actual ? formatPercent(profit / actual) : "-"}</td>
+        <td>${formatWon(collection)}</td>
+      </tr>`;
+    })
     .join("");
 }
 

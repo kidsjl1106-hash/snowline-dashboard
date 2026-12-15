@@ -1258,3 +1258,8 @@ td.cs-content {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+.amount-negative {
+  color: var(--danger);
+  font-weight: 600;
+}

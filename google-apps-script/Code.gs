@@ -213,7 +213,7 @@ function buildSpreadsheetAccessMessage_(error) {
 
 function salesSummary_(payload) {
   requireUser_(payload.token);
-  const cached = getCacheJson_("salesSummary:v3");
+  const cached = getCacheJson_("salesSummary:v4");
   if (cached) return cached;
 
   const spreadsheet = SpreadsheetApp.openById(CONFIG.spreadsheetId);
@@ -228,7 +228,7 @@ function salesSummary_(payload) {
     }
 
     try {
-      const values = found.sheet.getRange(3, 1, 2, 17).getDisplayValues();
+      const values = found.sheet.getRange(2, 1, 9, 17).getDisplayValues();
       teams.push({
         match: config.match,
         name: config.name,
@@ -242,7 +242,7 @@ function salesSummary_(payload) {
   });
 
   const result = { ok: true, teams, errors };
-  setCacheJson_("salesSummary:v3", result, 60);
+  setCacheJson_("salesSummary:v4", result, 60);
   return result;
 }
 
@@ -263,9 +263,14 @@ function normalizeSheetName_(value) {
   return String(value || "").replace(/\s+/g, "").toLowerCase();
 }
 
+// rows: 시트 2~10행 (전년도실적, 매출목표, 매출실적, 달성율, 판매원가, 판매이익, 판매이익율, 전년대비달성율, 수금실적)
 function buildSalesSummary_(rows) {
-  const targetRow = rows[0] || [];
-  const actualRow = rows[1] || [];
+  const previousRow = rows[0] || [];
+  const targetRow = rows[1] || [];
+  const actualRow = rows[2] || [];
+  const costRow = rows[4] || [];
+  const profitRow = rows[5] || [];
+  const collectionRow = rows[8] || [];
   const months = SALES_MONTH_COLUMNS.map((column, index) => {
     const target = parseNumber_(targetRow[column]);
     const actual = parseNumber_(actualRow[column]);
@@ -274,6 +279,10 @@ function buildSalesSummary_(rows) {
       target,
       actual,
       rate: target ? actual / target : 0,
+      previous: parseNumber_(previousRow[column]),
+      cost: parseNumber_(costRow[column]),
+      profit: parseNumber_(profitRow[column]),
+      collection: parseNumber_(collectionRow[column]),
     };
   });
   const annualTarget = parseNumber_(targetRow[16]);
@@ -283,6 +292,10 @@ function buildSalesSummary_(rows) {
     annualTarget,
     annualActual,
     annualRate: annualTarget ? annualActual / annualTarget : 0,
+    annualPrevious: parseNumber_(previousRow[16]),
+    annualCost: parseNumber_(costRow[16]),
+    annualProfit: parseNumber_(profitRow[16]),
+    annualCollection: parseNumber_(collectionRow[16]),
   };
 }
 

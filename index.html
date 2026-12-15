@@ -22,7 +22,7 @@
     <link rel="manifest" href="./manifest.webmanifest?v=2026070801" />
     <link rel="apple-touch-icon" href="./assets/icon-180.png?v=2026070801" />
     <link rel="stylesheet" href="./auth.css?v=2026062301" />
-    <link rel="stylesheet" href="./styles.css?v=2026072001" />
+    <link rel="stylesheet" href="./styles.css?v=2026121501" />
   </head>
   <body class="auth-locked">
     <div class="app-shell">
@@ -81,7 +81,7 @@
           <div class="top-actions">
             <label class="search-box">
               <span>검색</span>
-              <input id="search-input" type="search" placeholder="제품명, 코드, 팀, 고객명" />
+              <input id="search-input" type="search" placeholder="제품명, 코드, 팀" />
             </label>
             <button id="refresh-button" class="refresh-button" type="button">새로고침</button>
           </div>
@@ -211,6 +211,56 @@
                   </tr>
                 </thead>
                 <tbody id="sales-body"></tbody>
+              </table>
+            </div>
+          </article>
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">Profit &amp; Collection</p>
+                <h2>연간 누계 손익·수금</h2>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>팀</th>
+                    <th>전년도실적</th>
+                    <th>매출실적</th>
+                    <th>전년대비</th>
+                    <th>판매원가</th>
+                    <th>판매이익</th>
+                    <th>이익률</th>
+                    <th>수금실적</th>
+                  </tr>
+                </thead>
+                <tbody id="profit-annual-body"></tbody>
+              </table>
+            </div>
+          </article>
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">Monthly Profit</p>
+                <h2 id="profit-monthly-title">월 손익·수금</h2>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>팀</th>
+                    <th>전년도실적</th>
+                    <th>매출실적</th>
+                    <th>전년대비</th>
+                    <th>판매원가</th>
+                    <th>판매이익</th>
+                    <th>이익률</th>
+                    <th>수금실적</th>
+                  </tr>
+                </thead>
+                <tbody id="profit-monthly-body"></tbody>
               </table>
             </div>
           </article>
@@ -376,7 +426,7 @@
 
     <script src="./auth-config.js?v=2026070301"></script>
     <script src="./auth.js?v=2026121501"></script>
-    <script src="./app.js?v=2026121501"></script>
+    <script src="./app.js?v=2026121502"></script>
     <script src="./pwa.js?v=2026070801" data-service-worker="./sw.js" data-scope="./"></script>
   </body>
 </html>
