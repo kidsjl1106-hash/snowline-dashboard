@@ -45,6 +45,32 @@ const PLAYMD = {
   ],
   header: ["#", "구분", "1월", "2월", "3월", "4월", "5월", "6월", "상반기",
     "7월", "8월", "9월", "10월", "11월", "12월", "하반기", "합계"],
+
+  // 복종별소진율현황(xsta5180q) — 상품별, 본사창고, 브랜드 CR·SN, 미사용상품 제외
+  // 조회기간: 전년도 1월 1일 ~ 실행일(한국시간). 테스트/라이브 모드와 상관없이 전용 시트에 기록.
+  sellThrough: {
+    sheet: "PlayMD_복종별소진율",
+    warehouse: "01",
+    brands: ["CR", "SN"],
+    brandLabel: "브랜드:[CR:크레이지(온라인용품), SN:SNOWLINE]",
+    excludeUnused: true,
+    columns: [
+      ["CSUBSUBCD", "복종코드"], ["CSUBSUBNM", "복종명"], ["GODCD", "상품코드"], ["GODCDNM", "상품명"],
+      ["PMSTTAGPR", "TAG가"], ["PMSTCURPR", "현재가"], ["WONPR", "원가"], ["CCSTNM", "거래처"], ["SGREDT", "등록일"],
+      ["INPQT", "입고_수량"], ["INPAMT", "입고_입고가금액"], ["INPSALAMT", "입고_현재가금액"], ["INPTAGAMT", "입고_TAG가금액"],
+      ["WINPQT", "기간입고_수량"], ["WINPAMT", "기간입고_입고가금액"],
+      ["WSALQT", "기간판매_수량"], ["WSALAMT", "기간판매_금액"], ["PSILSALPR", "기간판매_실판매금액"],
+      ["PASALMIL", "기간판매_마일리지"], ["PASALPCSA", "기간판매_에누리"],
+      ["WQT_RATE", "기간소진율_수량(%)"], ["WAMT_RATE", "기간소진율_입고가금액(%)"],
+      ["WSAMT_RATE", "기간소진율_현재가금액(%)"], ["WTAMT_RATE", "기간소진율_TAG가금액(%)"],
+      ["TSALQT", "누계판매_수량"], ["TSALAMT", "누계판매_금액"], ["SILSALPR", "누계판매_실판매금액"],
+      ["ASALMIL", "누계판매_마일리지"], ["ASALPCSA", "누계판매_에누리"],
+      ["TQT_RATE", "누계소진율_수량(%)"], ["TAMT_RATE", "누계소진율_입고가금액(%)"],
+      ["TSAMT_RATE", "누계소진율_현재가금액(%)"], ["TTAMT_RATE", "누계소진율_TAG가금액(%)"],
+      ["STKWQT", "재고_창고"], ["STKAQT", "재고_매장"], ["STKTQT", "재고_총재고"],
+    ],
+    textFields: ["CSUBSUBCD", "CSUBSUBNM", "GODCD", "GODCDNM", "CCSTNM", "SGREDT"],
+  },
 };
 
 /** 매일 오전 8시(한국시간) 트리거에서 실행되는 함수 */
@@ -83,6 +109,13 @@ function playMdSyncNow() {
       clearSalesSummaryCache_();
     } else {
       writeTestSheet_(spreadsheet, fetched, year, startedAt);
+    }
+
+    try {
+      const count = syncSellThrough_(session, spreadsheet, startedAt);
+      results.push({ team: "복종별소진율", ok: true, rows: count });
+    } catch (error) {
+      results.push({ team: "복종별소진율", ok: false, error: error.message });
     }
   } catch (error) {
     results.push({ team: "(전체)", ok: false, error: error.message });
@@ -219,17 +252,73 @@ function playMdLogin_() {
 }
 
 function playMdFetchTeam_(session, year, teamCode) {
-  const res = UrlFetchApp.fetch(PLAYMD.baseUrl + "/api/xsta/xsta5602q_s01", {
+  return playMdPost_(session, "/api/xsta/xsta5602q_s01", {
+    I_YEAR: year,
+    I_TEAM: teamCode,
+    I_CSTCD: "",
+    I_AGTCD: "",
+    WHERE_DESC: {},
+    AGT_DESC: {},
+  });
+}
+
+/** 복종별소진율현황(상품별) 조회 → 전용 시트에 전체 덮어쓰기. 기록한 행 수 반환 */
+function syncSellThrough_(session, spreadsheet, startedAt) {
+  const cfg = PLAYMD.sellThrough;
+  const thisYear = Number(Utilities.formatDate(startedAt, PLAYMD.timeZone, "yyyy"));
+  const fromDate = `${thisYear - 1}0101`;
+  const toDate = Utilities.formatDate(startedAt, PLAYMD.timeZone, "yyyyMMdd");
+  const productBlockItem = { BR: cfg.brands.slice(), GB: [], SE: [], SS: [], ST: [], YY: [] };
+
+  const rows = playMdPost_(session, "/api/xsta/xsta5180q_s01", {
+    I_FDATE: fromDate,
+    I_TDATE: toDate,
+    WHERE_DESC: {
+      groupCodeIncludeList: { BR: "0", GB: "0", SE: "0", SS: "0", ST: "0", YY: "0" },
+      groupCodeList: [],
+      groupValue: "",
+      productBlockItem,
+      productList: [],
+      returnText: cfg.brandLabel,
+    },
+    AGT_DESC: {},
+    I_WCD: cfg.warehouse,
+    I_PLAN: "",
+    I_USERCST: "",
+    I_GODUSE: cfg.excludeUnused ? "Y" : "",
+  });
+  if (!rows.length) throw new Error("PlayMD 응답에 데이터가 없습니다.");
+
+  const text = new Set(cfg.textFields);
+  const header = cfg.columns.map(([, label]) => label);
+  const body = rows.map((row) =>
+    cfg.columns.map(([field]) => {
+      const raw = row[field];
+      if (text.has(field)) return raw == null ? "" : String(raw);
+      const n = Number(raw);
+      return Number.isFinite(n) ? n : raw || "";
+    })
+  );
+
+  const sheet = spreadsheet.getSheetByName(cfg.sheet) || spreadsheet.insertSheet(cfg.sheet);
+  const stamp = Utilities.formatDate(startedAt, PLAYMD.timeZone, "yyyy-MM-dd HH:mm:ss");
+  const info = [`PlayMD 복종별소진율현황 · 기간 ${fromDate}~${toDate} · 창고 ${cfg.warehouse} · ${cfg.brandLabel} · ${stamp} 기준`];
+  sheet.clearContents();
+  sheet.getRange(1, 1, 1, header.length).setValues([info.concat(Array(header.length - 1).fill(""))]);
+  sheet.getRange(2, 1, 1, header.length).setValues([header]);
+  // 상품코드·등록일 등이 숫자로 바뀌지 않도록 텍스트 열은 서식을 텍스트로 지정
+  cfg.columns.forEach(([field], i) => {
+    if (text.has(field)) sheet.getRange(3, i + 1, body.length, 1).setNumberFormat("@");
+  });
+  sheet.getRange(3, 1, body.length, header.length).setValues(body);
+  return body.length;
+}
+
+function playMdPost_(session, path, payload) {
+  const res = UrlFetchApp.fetch(PLAYMD.baseUrl + path, {
     method: "post",
     contentType: "application/json",
-    payload: JSON.stringify({
-      I_YEAR: year,
-      I_TEAM: teamCode,
-      I_CSTCD: "",
-      I_AGTCD: "",
-      WHERE_DESC: {},
-      AGT_DESC: {},
-    }),
+    payload: JSON.stringify(payload),
     headers: {
       Cookie: cookieHeader_(session.jar),
       "Xmd-Session": session.xmdSession,
